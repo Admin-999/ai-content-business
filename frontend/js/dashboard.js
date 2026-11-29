@@ -183,7 +183,7 @@ function buildImageUrls(topic, contentType) {
   const keyed = (POLLI.IMAGE_KEYED && POLLI.KEY)
     ? POLLI.IMAGE_KEYED + prompt + q + "&nologo=true&model=" + (POLLI.IMAGE_MODEL || "flux") + "&key=" + encodeURIComponent(POLLI.KEY)
     : null;
-  const fallback = POLLI.IMAGE_FALLBACK ? POLLI.IMAGE_FALLBACK + prompt + q + "&nologo=true" : null;
+  const fallback = POLLI.IMAGE_FALLBACK ? POLLI.IMAGE_FALLBACK + prompt + q : null;
   return { primary: keyed || fallback, fallback: keyed ? fallback : null };
 }
 
