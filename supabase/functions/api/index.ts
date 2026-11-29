@@ -42,6 +42,15 @@ const VISION_BASE = (Deno.env.get("VISION_BASE_URL") || "").replace(/\/$/, "");
 const VISION_KEY = Deno.env.get("VISION_API_KEY") || "";
 const VISION_MODEL = (Deno.env.get("VISION_MODEL") || "").trim();
 
+// Резервные бесплатные провайдеры текста. Если основной недоступен (лимит 429,
+// оплата 402, сеть), генерация идёт через следующего — сайт не падает.
+// Последний рубеж — Pollinations без ключа, он работает всегда.
+const GROQ_TEXT_MODEL = (Deno.env.get("GROQ_TEXT_MODEL") || "llama-3.3-70b-versatile").trim();
+const OPENROUTER_KEY = (Deno.env.get("OPENROUTER_API_KEY") || "").trim();
+const OPENROUTER_MODEL = (Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-3.3-70b-instruct:free").trim();
+// Картинки: ключ Pollinations (Pollen) убирает водяной знак и повышает лимит.
+const IMAGE_KEY = (Deno.env.get("IMAGE_API_KEY") || "").trim();
+
 const SUPABASE_URL = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "");
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 // Публичный адрес этой же функции: по нему Telegram шлёт обновления ИИ-ботов,
@@ -252,34 +261,90 @@ function buildPrompt(topic: string, contentType: string, tone: string, language:
     "Не используй Markdown-разметку (звёздочки, решётки, подчёркивания) — только чистый текст.";
 }
 
-async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096): Promise<[string, string]> {
-  if (!LLM_BASE || !LLM_MODEL) {
-    throw new Error("Не настроен AI-провайдер.");
-  }
-  const resp = await fetch(`${LLM_BASE}/chat/completions`, {
+// Один запрос к OpenAI-совместимому провайдеру. Бросает исключение при ошибке.
+async function compatChat(
+  base: string,
+  key: string,
+  model: string,
+  prompt: string,
+  temperature: number,
+  maxTokens: number,
+  timeoutMs = 25000,
+  extra: Record<string, unknown> = {},
+): Promise<string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (key) headers.Authorization = "Bearer " + key;
+  const resp = await fetch(base + "/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${LLM_KEY}` },
+    headers,
     body: JSON.stringify({
-      model: LLM_MODEL,
+      model,
       messages: [{ role: "user", content: prompt }],
       temperature,
       max_tokens: maxTokens,
-      // Не даём модели тратить весь лимит на «размышления» — иначе она
-      // возвращает ошибку output_token_limit_exceeded на длинных запросах.
-      reasoning_effort: "low",
+      ...extra,
     }),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!resp.ok) {
-    throw new Error(
-      resp.status === 429
-        ? "AI-провайдер: превышен лимит запросов, попробуйте через минуту."
-        : `AI-провайдер вернул ошибку ${resp.status}.`,
-    );
+    throw new Error(resp.status === 429 ? "превышен лимит запросов" : "HTTP " + resp.status);
   }
   const data = await resp.json().catch(() => null);
-  const text = String(data?.choices?.[0]?.message?.content || "").trim();
-  if (!text) throw new Error("AI-провайдер вернул пустой ответ.");
-  return [text, `compat:${LLM_MODEL}`];
+  return String(data?.choices?.[0]?.message?.content || "").trim();
+}
+
+// Запрос к Gemini в его родном формате (отличается от OpenAI).
+async function geminiChat(prompt: string, temperature: number, maxTokens: number): Promise<string> {
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + GEMINI_MODEL + ":generateContent";
+  const resp = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_API_KEY },
+    body: JSON.stringify({
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature, maxOutputTokens: maxTokens },
+    }),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  return geminiText(await resp.json().catch(() => null));
+}
+
+// Цепочка бесплатных провайдеров: пробуем по очереди, возвращаем первый ответ.
+// Последний в списке работает без ключа, поэтому генерация не встанет никогда.
+async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096): Promise<[string, string]> {
+  const attempts: any[] = [];
+
+  if (LLM_BASE && LLM_MODEL) {
+    attempts.push(["compat:" + LLM_MODEL, () =>
+      compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, prompt, temperature, maxTokens, 35000, {
+        reasoning_effort: "low",
+      })]);
+  }
+  if (GROQ_API_KEY) {
+    attempts.push(["groq:" + GROQ_TEXT_MODEL, () =>
+      compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
+  }
+  if (GEMINI_API_KEY) {
+    attempts.push(["gemini:" + GEMINI_MODEL, () => geminiChat(prompt, temperature, Math.min(maxTokens, 2048))]);
+  }
+  if (OPENROUTER_KEY) {
+    attempts.push(["openrouter:" + OPENROUTER_MODEL, () =>
+      compatChat("https://openrouter.ai/api/v1", OPENROUTER_KEY, OPENROUTER_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
+  }
+  attempts.push(["pollinations:openai", () =>
+    compatChat("https://text.pollinations.ai/openai", "", "openai", prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
+
+  const errors: string[] = [];
+  for (const [label, call] of attempts) {
+    try {
+      const text = await call();
+      if (text) return [text, label];
+      errors.push(label + ": пустой ответ");
+    } catch (e) {
+      errors.push(label + ": " + (e instanceof Error ? e.message : String(e)));
+    }
+  }
+  throw new Error("Все бесплатные AI-провайдеры недоступны (" + errors.join("; ") + ")");
 }
 
 async function runPrompt(prompt: string): Promise<[string, string]> {
@@ -402,19 +467,29 @@ async function generateImageBytes(
   width = 1024,
   height = 1024,
 ): Promise<{ bytes: Uint8Array; mime: string; url: string } | null> {
-  try {
-    const seed = Math.floor(Math.random() * 1_000_000_000);
-    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}` +
-      `?width=${width}&height=${height}&nologo=true&seed=${seed}`;
-    const resp = await fetch(url);
-    if (!resp.ok) return null;
-    const bytes = new Uint8Array(await resp.arrayBuffer());
-    if (bytes.length < 1024) return null;
-    const stored = await savePhoto(bytes, "image/jpeg");
-    return { bytes, mime: "image/jpeg", url: stored };
-  } catch {
-    return null;
+  const seed = Math.floor(Math.random() * 1000000000);
+  const q = "?width=" + width + "&height=" + height + "&seed=" + seed;
+  const encoded = encodeURIComponent(prompt);
+  const urls: string[] = [];
+  // С ключом Pollen картинка без водяного знака и с более высоким лимитом.
+  if (IMAGE_KEY) {
+    urls.push("https://gen.pollinations.ai/image/" + encoded + q + "&nologo=true&model=z-image-turbo&key=" + encodeURIComponent(IMAGE_KEY));
   }
+  // Бесплатный вариант: без nologo, с ним сервер отвечает 402.
+  urls.push("https://image.pollinations.ai/prompt/" + encoded + q);
+  for (const url of urls) {
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(90000) });
+      if (!resp.ok) continue;
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      if (bytes.length < 1024) continue;
+      const stored = await savePhoto(bytes, "image/jpeg");
+      return { bytes, mime: "image/jpeg", url: stored };
+    } catch {
+      // пробуем следующий источник
+    }
+  }
+  return null;
 }
 
 async function generateImage(prompt: string, width = 1024, height = 1024): Promise<string | null> {
@@ -422,7 +497,7 @@ async function generateImage(prompt: string, width = 1024, height = 1024): Promi
   return res ? res.url : null;
 }
 
-// --- Supabase Storage -------------------------------------------------------
+// --- Supabase Storage (media) -------------------------------------------------------
 async function storageUpload(path: string, bytes: Uint8Array, contentType: string): Promise<string> {
   const resp = await fetch(`${SUPABASE_URL}/storage/v1/object/media/${path}`, {
     method: "POST",
