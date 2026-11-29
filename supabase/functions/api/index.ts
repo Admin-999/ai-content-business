@@ -314,12 +314,7 @@ async function geminiChat(prompt: string, temperature: number, maxTokens: number
 async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096): Promise<[string, string]> {
   const attempts: any[] = [];
 
-  if (LLM_BASE && LLM_MODEL) {
-    attempts.push(["compat:" + LLM_MODEL, () =>
-      compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, prompt, temperature, maxTokens, 35000, {
-        reasoning_effort: "low",
-      })]);
-  }
+  // Основной провайдер - Groq: свой бесплатный лимит, быстрый и точный русский.
   if (GROQ_API_KEY) {
     attempts.push(["groq:" + GROQ_TEXT_MODEL, () =>
       compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
@@ -331,6 +326,14 @@ async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096):
     attempts.push(["openrouter:" + OPENROUTER_MODEL, () =>
       compatChat("https://openrouter.ai/api/v1", OPENROUTER_KEY, OPENROUTER_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
   }
+  // Дальше - то, что настроено в секретах сейчас (общая бесплатная труба).
+  if (LLM_BASE && LLM_MODEL) {
+    attempts.push(["compat:" + LLM_MODEL, () =>
+      compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, prompt, temperature, maxTokens, 35000, {
+        reasoning_effort: "low",
+      })]);
+  }
+  // Последний рубеж: Pollinations без ключа, работает всегда.
   attempts.push(["pollinations:openai", () =>
     compatChat("https://text.pollinations.ai/openai", "", "openai", prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
 
