@@ -50,6 +50,12 @@ const OPENROUTER_KEY = (Deno.env.get("OPENROUTER_API_KEY") || "").trim();
 const OPENROUTER_MODEL = (Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-3.3-70b-instruct:free").trim();
 // Картинки: ключ Pollinations (Pollen) убирает водяной знак и повышает лимит.
 const IMAGE_KEY = (Deno.env.get("IMAGE_API_KEY") || "").trim();
+// Бесплатные провайдеры без VPN: Cloudflare Workers AI и Hugging Face.
+const CF_ACCOUNT = (Deno.env.get("CF_ACCOUNT_ID") || "").trim();
+const CF_TOKEN = (Deno.env.get("CF_API_TOKEN") || "").trim();
+const CF_MODEL = (Deno.env.get("CF_MODEL") || "@cf/meta/llama-3.3-70b-instruct-fp8-fast").trim();
+const HF_TOKEN = (Deno.env.get("HF_TOKEN") || "").trim();
+const HF_MODEL = (Deno.env.get("HF_MODEL") || "meta-llama/Llama-3.3-70B-Instruct").trim();
 
 const SUPABASE_URL = (Deno.env.get("SUPABASE_URL") || "").replace(/\/$/, "");
 const SERVICE_ROLE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -325,6 +331,14 @@ async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096):
   if (OPENROUTER_KEY) {
     attempts.push(["openrouter:" + OPENROUTER_MODEL, () =>
       compatChat("https://openrouter.ai/api/v1", OPENROUTER_KEY, OPENROUTER_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
+  }
+  if (CF_ACCOUNT && CF_TOKEN) {
+    attempts.push(["cloudflare:" + CF_MODEL, () =>
+      compatChat("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1", CF_TOKEN, CF_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 30000)]);
+  }
+  if (HF_TOKEN) {
+    attempts.push(["huggingface:" + HF_MODEL, () =>
+      compatChat("https://router.huggingface.co/v1", HF_TOKEN, HF_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
   }
   // Бесплатный Pollinations без ключа: на практике даёт связный русский текст
   // строго по теме, поэтому стоит выше общего прокси из секретов.
