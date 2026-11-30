@@ -326,16 +326,18 @@ async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096):
     attempts.push(["openrouter:" + OPENROUTER_MODEL, () =>
       compatChat("https://openrouter.ai/api/v1", OPENROUTER_KEY, OPENROUTER_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
   }
-  // Дальше - то, что настроено в секретах сейчас (общая бесплатная труба).
+  // Бесплатный Pollinations без ключа: на практике даёт связный русский текст
+  // строго по теме, поэтому стоит выше общего прокси из секретов.
+  attempts.push(["pollinations:openai", () =>
+    compatChat("https://text.pollinations.ai/openai", "", "openai", prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
+  // Последний рубеж: то, что настроено в секретах (общий бесплатный прокси).
+  // Иногда отвечает не по теме, поэтому пробуем его только после Pollinations.
   if (LLM_BASE && LLM_MODEL) {
     attempts.push(["compat:" + LLM_MODEL, () =>
       compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, prompt, temperature, maxTokens, 35000, {
         reasoning_effort: "low",
       })]);
   }
-  // Последний рубеж: Pollinations без ключа, работает всегда.
-  attempts.push(["pollinations:openai", () =>
-    compatChat("https://text.pollinations.ai/openai", "", "openai", prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
 
   const errors: string[] = [];
   for (const [label, call] of attempts) {
