@@ -1366,7 +1366,11 @@ route("GET", /^\/api\/diag$/, async () => {
   await probe("groq", () => compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, "Say OK", 0.1, 16, 20000));
   await probe("gemini", () => geminiChat("Say OK", 0.1, 16));
   await probe("pollinations", () => compatChat("https://text.pollinations.ai/openai", "", "openai", "Say OK", 0.1, 16, 30000));
-  if (CF_ACCOUNT && CF_TOKEN) { await probe("cloudflare", () => compatChat("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1", CF_TOKEN, CF_MODEL, "Say OK", 0.1, 16, 30000)); } else { out.push({ label: "cloudflare", ok: false, ms: 0, err: "no secret" }); }
+  try {
+    const cfResp = await fetch("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + CF_TOKEN }, body: JSON.stringify({ model: CF_MODEL, messages: [{ role: "user", content: "Say OK" }], max_tokens: 10 }), signal: AbortSignal.timeout(30000) });
+    const cfTxt = await cfResp.text();
+    out.push({ label: "cloudflare-raw", ok: cfResp.ok, ms: 0, sample: cfTxt.slice(0, 300) });
+  } catch (e) { out.push({ label: "cloudflare-raw", ok: false, ms: 0, err: (e as Error)?.message }); }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
   return json({ groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, probes: out });
 });
