@@ -1337,6 +1337,24 @@ const route = (method: string, re: RegExp, fn: Handler) => routes.push({ method,
 
 // --- Служебные ---
 route("GET", /^\/api\/health$/, () => json({ status: "ok" }));
+// TEMP diag: which providers answer and what error they give.
+route("GET", /^\/api\/diag$/, async () => {
+  const out: any[] = [];
+  const probe = async (label: string, fn: () => Promise<string>) => {
+    const t0 = Date.now();
+    try {
+      const t = await fn();
+      out.push({ label, ok: true, ms: Date.now() - t0, sample: t.slice(0, 30) });
+    } catch (e) {
+      out.push({ label, ok: false, ms: Date.now() - t0, err: (e as Error)?.message });
+    }
+  };
+  await probe("groq", () => compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, "Say OK", 0.1, 16, 20000));
+  await probe("gemini", () => geminiChat("Say OK", 0.1, 16));
+  await probe("pollinations", () => compatChat("https://text.pollinations.ai/openai", "", "openai", "Say OK", 0.1, 16, 30000));
+  await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
+  return json({ groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, probes: out });
+});
 route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functions)", status: "ok" }));
 
 // --- Auth ---
