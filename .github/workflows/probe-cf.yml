@@ -14,8 +14,9 @@ jobs:
         run: |
           set -e
           echo "acc len ${#CF_ACCOUNT} tok len ${#CF_TOKEN} head ${CF_TOKEN:0:5}"
-          echo "tok sha $(printf '%s' "$CF_TOKEN" | sha256sum | cut -d' ' -f1)"
-          body=$(printf '{"model":"@cf/meta/llama-3.3-70b-instruct-fp8-fast","messages":[{"role":"user","content":"Say OK"}],"max_tokens":10}')
-          code=$(curl -s -m 40 -o out.json -w "%{http_code}" -X POST "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/ai/v1/chat/completions" -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" -d "$body")
-          echo "cf HTTP $code"
-          head -c 300 out.json || true
+          echo "--- token verify ---"
+          vc=$(curl -s -m 40 -o v.json -w "%{http_code}" "https://api.cloudflare.com/client/v4/user/tokens/verify" -H "Authorization: Bearer $CF_TOKEN")
+          echo "verify HTTP $vc"; cat v.json; echo
+          echo "--- workers ai chat ---"
+          code=$(curl -s -m 40 -o out.json -w "%{http_code}" -X POST "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/ai/v1/chat/completions" -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" -d "{\"model\":\"@cf/meta/llama-3.3-70b-instruct-fp8-fast\",\"messages\":[{\"role\":\"user\",\"content\":\"Say OK\"}],\"max_tokens\":10}")
+          echo "chat HTTP $code"; head -c 300 out.json || true
