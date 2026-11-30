@@ -1,0 +1,20 @@
+name: Probe CF token
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Cloudflare
+        env:
+          CF_ACCOUNT: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_TOKEN: ${{ secrets.CF_API_TOKEN }}
+        run: |
+          set -e
+          echo "acc len ${#CF_ACCOUNT} tok len ${#CF_TOKEN} head ${CF_TOKEN:0:5}"
+          body=$(printf '{"model":"@cf/meta/llama-3.3-70b-instruct-fp8-fast","messages":[{"role":"user","content":"Say OK"}],"max_tokens":10}')
+          code=$(curl -s -m 40 -o out.json -w "%{http_code}" -X POST "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT/ai/v1/chat/completions" -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" -d "$body")
+          echo "cf HTTP $code"
+          head -c 300 out.json || true
