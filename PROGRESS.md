@@ -267,4 +267,5 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Картинки: `agnes-image-2.1-flash` через `POST /v1/images/generations` — первый шаг в `generateImageBytes`, Cloudflare FLUX и Pollinations остаются резервом. Результат пересохраняется в Supabase Storage.
   - Секреты: `AGNES_API_KEY`, `AGNES_BASE_URL` (по умолчанию `https://apihub.agnes-ai.com/v1`), `AGNES_TEXT_MODEL` (`agnes-2.5-flash`), `AGNES_IMAGE_MODEL` (`agnes-image-2.1-flash`). Без ключа провайдер спит, поведение сайта не меняется.
   - В `/api/diag` добавлены проба `agnes` и поля `agnesKeyLen`, `agnesTextModel`, `agnesImageModel`.
+  - Ключ заливается workflow `sync-agnes-secret.yml`: сначала добавить секрет `AGNES_API_KEY` в сам репозиторий (Settings → Secrets and variables → Actions), затем запустить workflow вручную. Значение в логах не печатается.
   - Проверка типов Deno 2.9.8: новых ошибок нет.
