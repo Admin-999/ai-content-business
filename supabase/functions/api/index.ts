@@ -53,9 +53,28 @@ const OPENROUTER_MODEL = (Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-
 const DEEPSEEK_KEY = (Deno.env.get("DEEPSEEK_API_KEY") || "").trim();
 const DEEPSEEK_MODEL = (Deno.env.get("DEEPSEEK_MODEL") || "deepseek-chat").trim();
 const DEEPSEEK_BASE = (Deno.env.get("DEEPSEEK_BASE_URL") || "https://api.deepseek.com").replace(/\/$/, "");
-// Agnes AI — официальный OpenAI-совместимый шлюз (текст и картинки), доступ по
-// ключу. Провайдер спит, пока не задан AGNES_API_KEY.
-const AGNES_KEY = (Deno.env.get("AGNES_API_KEY") || "").trim();
+// Agnes AI — официальный OpenAI-совместимый шлюз (текст, картинки, vision), доступ по
+// ключу. Поддерживается НЕСКОЛЬКО ключей: AGNES_API_KEY, AGNES_API_KEY_2, AGNES_API_KEY_3
+// (либо список AGNES_API_KEYS через запятую/пробел). Ключи пробуются по порядку: если
+// первый упёрся в лимит/оплату/сеть — идёт следующий, а после всех ключей Agnes цепочка
+// переходит на Cloudflare и Pollinations. Провайдер спит, пока не задан ни один ключ.
+function readAgnesKeys(): string[] {
+  const raw = [
+    Deno.env.get("AGNES_API_KEY") || "",
+    Deno.env.get("AGNES_API_KEY_2") || "",
+    Deno.env.get("AGNES_API_KEY_3") || "",
+    ...(Deno.env.get("AGNES_API_KEYS") || "").split(/[\s,;]+/),
+  ];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const k of raw) {
+    const v = k.trim();
+    if (v && !seen.has(v)) { seen.add(v); keys.push(v); }
+  }
+  return keys;
+}
+const AGNES_KEYS = readAgnesKeys();
+const AGNES_KEY = AGNES_KEYS[0] || ""; // первый ключ — для обратной совместимости и диагностики
 const AGNES_BASE = (Deno.env.get("AGNES_BASE_URL") || "https://apihub.agnes-ai.com/v1").replace(/\/$/, "");
 // Внимание: agnes-2.5-flash выведена из эксплуатации 30.11.2026. Актуальная модель —
 // Agnes 3.0 Flash: она же читает изображения (vision) и используется для фото товара.
@@ -389,10 +408,12 @@ async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096):
   // Ниже — прочие бесплатные резервы (спят, пока не заданы их ключи).
 
   // 1) Agnes AI — основной провайдер текста (официальный API, OpenAI-совместимый).
-  if (AGNES_KEY) {
-    attempts.push(["agnes:" + AGNES_TEXT_MODEL, () =>
-      compatChat(AGNES_BASE, AGNES_KEY, AGNES_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 4096), 40000)]);
-  }
+  //    Ключей может быть несколько: перебираем по порядку, пока какой-нибудь не ответит.
+  AGNES_KEYS.forEach((key, i) => {
+    const label = "agnes" + (AGNES_KEYS.length > 1 ? "-" + (i + 1) : "") + ":" + AGNES_TEXT_MODEL;
+    attempts.push([label, () =>
+      compatChat(AGNES_BASE, key, AGNES_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 4096), 40000)]);
+  });
 
   // 2) Cloudflare Workers AI — запасной провайдер текста.
   if (CF_ACCOUNT && CF_TOKEN) {
@@ -544,10 +565,12 @@ async function describeImage(
   // Ниже — прочие бесплатные резервы (Gemini, Groq, свой прокси), они спят без ключей.
 
   // 1) Agnes AI — основной провайдер распознавания (Agnes 3.0 Flash, vision).
-  if (AGNES_KEY) {
-    attempts.push([`agnes:${AGNES_VISION_MODEL}`, () =>
-      compatVision(AGNES_BASE, AGNES_KEY, AGNES_VISION_MODEL, prompt, mime, imageUrl || b64, 60000)]);
-  }
+  //    Ключей может быть несколько: перебираем по порядку.
+  AGNES_KEYS.forEach((key, i) => {
+    const label = "agnes" + (AGNES_KEYS.length > 1 ? "-" + (i + 1) : "") + `:${AGNES_VISION_MODEL}`;
+    attempts.push([label, () =>
+      compatVision(AGNES_BASE, key, AGNES_VISION_MODEL, prompt, mime, imageUrl || b64, 60000)]);
+  });
 
   // 2) Cloudflare Workers AI — запасной провайдер распознавания.
   if (CF_ACCOUNT && CF_TOKEN) {
@@ -645,11 +668,11 @@ function imagePrompt(topic: string, contentType: string): string {
 // mime и публичный URL — либо null, если генератор недоступен (не роняем запрос).
 // Картинки через Agnes AI (официальный API, OpenAI-совместимый).
 // Возвращает байты изображения либо null. Бросает исключение при ошибке сети/лимита.
-async function agnesImageBytes(prompt: string, width: number, height: number): Promise<Uint8Array | null> {
+async function agnesImageBytes(key: string, prompt: string, width: number, height: number): Promise<Uint8Array | null> {
   const ratio = width === height ? "1:1" : height > width ? "2:3" : "3:2";
   const resp = await fetch(AGNES_BASE + "/images/generations", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + AGNES_KEY },
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
     body: JSON.stringify({
       model: AGNES_IMAGE_MODEL,
       prompt,
@@ -678,15 +701,16 @@ async function generateImageBytes(
   height = 1024,
 ): Promise<{ bytes: Uint8Array; mime: string; url: string } | null> {
   // 0) Agnes AI — основной провайдер картинок (официальный API). Спит без ключа.
-  if (AGNES_KEY) {
+  //    Ключей может быть несколько: перебираем по порядку.
+  for (const key of AGNES_KEYS) {
     try {
-      const bytes = await agnesImageBytes(prompt, width, height);
+      const bytes = await agnesImageBytes(key, prompt, width, height);
       if (bytes && bytes.length > 1024) {
         const stored = await savePhoto(bytes, "image/jpeg");
         return { bytes, mime: "image/jpeg", url: stored };
       }
     } catch {
-      // Agnes недоступен — пробуем Cloudflare и Pollinations ниже
+      // ключ не сработал — пробуем следующий, затем Cloudflare и Pollinations
     }
   }
 
@@ -1614,7 +1638,14 @@ route("GET", /^\/api\/diag$/, async () => {
       out.push({ label, ok: false, ms: Date.now() - t0, err: (e as Error)?.message });
     }
   };
-  await probe("agnes", () => compatChat(AGNES_BASE, AGNES_KEY, AGNES_TEXT_MODEL, "Say OK", 0.1, 16, 30000));
+  if (AGNES_KEYS.length) {
+    for (let i = 0; i < AGNES_KEYS.length; i++) {
+      const label = AGNES_KEYS.length > 1 ? "agnes-" + (i + 1) : "agnes";
+      await probe(label, () => compatChat(AGNES_BASE, AGNES_KEYS[i], AGNES_TEXT_MODEL, "Say OK", 0.1, 16, 30000));
+    }
+  } else {
+    out.push({ label: "agnes", ok: false, ms: 0, err: "ключ не задан" });
+  }
   await probe("deepseek", () => compatChat(DEEPSEEK_BASE, DEEPSEEK_KEY, DEEPSEEK_MODEL, "Say OK", 0.1, 16, 30000));
   await probe("groq", () => compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, "Say OK", 0.1, 16, 20000));
   await probe("gemini", () => geminiChat("Say OK", 0.1, 16));
@@ -1637,7 +1668,7 @@ route("GET", /^\/api\/diag$/, async () => {
     const vText = await cfVision("What color is this image? Answer in one word.", onePx);
     out.push({ label: "cloudflare-vision", ok: !!vText, ms: 0, sample: vText.slice(0, 120) });
   } catch (e) { out.push({ label: "cloudflare-vision", ok: false, ms: 0, err: (e as Error)?.message }); }
-  if (AGNES_KEY) {
+  if (AGNES_KEYS.length) {
     // Основной провайдер распознавания — тем же кодом, что и в бою: compatVision(Agnes).
     try {
       const onePx = b64urlDecode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
@@ -1646,12 +1677,12 @@ route("GET", /^\/api\/diag$/, async () => {
     } catch (e) { out.push({ label: "agnes-vision", ok: false, ms: 0, err: (e as Error)?.message }); }
     // Основной провайдер картинок — тем же кодом, что и в бою: agnesImageBytes.
     try {
-      const imgBytes = await agnesImageBytes("a small red apple on a white table", 512, 512);
+      const imgBytes = await agnesImageBytes(AGNES_KEY, "a small red apple on a white table", 512, 512);
       out.push({ label: "agnes-image", ok: !!imgBytes && imgBytes.length > 1024, bytes: imgBytes ? imgBytes.length : 0, ms: 0 });
     } catch (e) { out.push({ label: "agnes-image", ok: false, bytes: 0, ms: 0, err: (e as Error)?.message }); }
   }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
-  return json({ agnesKeyLen: AGNES_KEY.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, probes: out });
+  return json({ agnesKeyLen: AGNES_KEY.length, agnesKeyCount: AGNES_KEYS.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, probes: out });
 });
 route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functions)", status: "ok" }));
 
