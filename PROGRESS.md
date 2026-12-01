@@ -261,3 +261,10 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Бэкенд: новый эндпоинт `POST /api/image` (`{prompt, aspect}` → `{image_url, used_week, limit, remaining}`). Форматы: square 1024×1024, portrait 832×1216, landscape 1216×832. Учитывает недельный лимит и паузу 10 секунд (`aiRateWait`), сохраняет результат в `generations` (`content_type='image'`).
   - Фронтенд: блок «Генератор картинок» в `dashboard.html`, логика в `dashboard.js` (`generateImage`). При недоступности сервера картинка рисуется прямо в браузере через Pollinations без ключа.
   - Проверка типов Deno 2.9.8: новых ошибок нет.
+- **01.12.2026 — Agnes AI подключён как основной провайдер (текст + картинки).**
+  - Agnes AI — **официальный** OpenAI-совместимый шлюз: API-ключ, база `https://apihub.agnes-ai.com/v1`. Это законно, как DeepSeek.
+  - Текст: `agnes-2.5-flash` через `compatChat` в `llmComplete`. Поставлен **первым**; ниже остаются DeepSeek, Groq, Gemini, OpenRouter, **Cloudflare** (запасной), Hugging Face, Pollinations.
+  - Картинки: `agnes-image-2.1-flash` через `POST /v1/images/generations` — первый шаг в `generateImageBytes`, Cloudflare FLUX и Pollinations остаются резервом. Результат пересохраняется в Supabase Storage.
+  - Секреты: `AGNES_API_KEY`, `AGNES_BASE_URL` (по умолчанию `https://apihub.agnes-ai.com/v1`), `AGNES_TEXT_MODEL` (`agnes-2.5-flash`), `AGNES_IMAGE_MODEL` (`agnes-image-2.1-flash`). Без ключа провайдер спит, поведение сайта не меняется.
+  - В `/api/diag` добавлены проба `agnes` и поля `agnesKeyLen`, `agnesTextModel`, `agnesImageModel`.
+  - Проверка типов Deno 2.9.8: новых ошибок нет.

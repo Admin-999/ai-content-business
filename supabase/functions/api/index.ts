@@ -53,6 +53,12 @@ const OPENROUTER_MODEL = (Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-
 const DEEPSEEK_KEY = (Deno.env.get("DEEPSEEK_API_KEY") || "").trim();
 const DEEPSEEK_MODEL = (Deno.env.get("DEEPSEEK_MODEL") || "deepseek-chat").trim();
 const DEEPSEEK_BASE = (Deno.env.get("DEEPSEEK_BASE_URL") || "https://api.deepseek.com").replace(/\/$/, "");
+// Agnes AI — официальный OpenAI-совместимый шлюз (текст и картинки), доступ по
+// ключу. Провайдер спит, пока не задан AGNES_API_KEY.
+const AGNES_KEY = (Deno.env.get("AGNES_API_KEY") || "").trim();
+const AGNES_BASE = (Deno.env.get("AGNES_BASE_URL") || "https://apihub.agnes-ai.com/v1").replace(/\/$/, "");
+const AGNES_TEXT_MODEL = (Deno.env.get("AGNES_TEXT_MODEL") || "agnes-2.5-flash").trim();
+const AGNES_IMAGE_MODEL = (Deno.env.get("AGNES_IMAGE_MODEL") || "agnes-image-2.1-flash").trim();
 // Картинки: ключ Pollinations (Pollen) убирает водяной знак и повышает лимит.
 const IMAGE_KEY = (Deno.env.get("IMAGE_API_KEY") || "").trim();
 // Бесплатные провайдеры без VPN: Cloudflare Workers AI и Hugging Face.
@@ -360,7 +366,14 @@ async function geminiChat(prompt: string, temperature: number, maxTokens: number
 async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096): Promise<[string, string]> {
   const attempts: any[] = [];
 
-  // DeepSeek — основной текстовый провайдер (по запросу владельца). Работает
+  // Agnes AI — основной текстовый провайдер (официальный API, OpenAI-совместимый).
+  // Работает только при наличии AGNES_API_KEY, иначе шаг пропускается.
+  if (AGNES_KEY) {
+    attempts.push(["agnes:" + AGNES_TEXT_MODEL, () =>
+      compatChat(AGNES_BASE, AGNES_KEY, AGNES_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 4096), 40000)]);
+  }
+
+  // DeepSeek — запасной текстовый провайдер. Работает
   // только при наличии DEEPSEEK_API_KEY, иначе шаг пропускается.
   if (DEEPSEEK_KEY) {
     attempts.push(["deepseek:" + DEEPSEEK_MODEL, () =>
@@ -528,11 +541,53 @@ function imagePrompt(topic: string, contentType: string): string {
 
 // Генерирует картинку по тексту и сохраняет её в хранилище. Возвращает байты,
 // mime и публичный URL — либо null, если генератор недоступен (не роняем запрос).
+// Картинки через Agnes AI (официальный API, OpenAI-совместимый).
+// Возвращает байты изображения либо null. Бросает исключение при ошибке сети/лимита.
+async function agnesImageBytes(prompt: string, width: number, height: number): Promise<Uint8Array | null> {
+  const ratio = width === height ? "1:1" : height > width ? "2:3" : "3:2";
+  const resp = await fetch(AGNES_BASE + "/images/generations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + AGNES_KEY },
+    body: JSON.stringify({
+      model: AGNES_IMAGE_MODEL,
+      prompt,
+      size: "1K",
+      ratio,
+      extra_body: { response_format: "url" },
+    }),
+    signal: AbortSignal.timeout(120000),
+  });
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  const data: any = await resp.json().catch(() => null);
+  const item = data && data.data && data.data[0];
+  if (!item) return null;
+  if (item.b64_json) return b64urlDecode(String(item.b64_json));
+  if (item.url) {
+    const img = await fetch(String(item.url), { signal: AbortSignal.timeout(60000) });
+    if (!img.ok) return null;
+    return new Uint8Array(await img.arrayBuffer());
+  }
+  return null;
+}
+
 async function generateImageBytes(
   prompt: string,
   width = 1024,
   height = 1024,
 ): Promise<{ bytes: Uint8Array; mime: string; url: string } | null> {
+  // 0) Agnes AI — основной провайдер картинок (официальный API). Спит без ключа.
+  if (AGNES_KEY) {
+    try {
+      const bytes = await agnesImageBytes(prompt, width, height);
+      if (bytes && bytes.length > 1024) {
+        const stored = await savePhoto(bytes, "image/jpeg");
+        return { bytes, mime: "image/jpeg", url: stored };
+      }
+    } catch {
+      // Agnes недоступен — пробуем Cloudflare и Pollinations ниже
+    }
+  }
+
   // 1) Cloudflare Workers AI (FLUX) — бесплатный дневной лимит, обычно без
   // водяного знака. Включается автоматически, если заданы CF_ACCOUNT_ID/CF_API_TOKEN.
   if (CF_ACCOUNT && CF_TOKEN) {
@@ -1440,6 +1495,7 @@ route("GET", /^\/api\/diag$/, async () => {
       out.push({ label, ok: false, ms: Date.now() - t0, err: (e as Error)?.message });
     }
   };
+  await probe("agnes", () => compatChat(AGNES_BASE, AGNES_KEY, AGNES_TEXT_MODEL, "Say OK", 0.1, 16, 30000));
   await probe("deepseek", () => compatChat(DEEPSEEK_BASE, DEEPSEEK_KEY, DEEPSEEK_MODEL, "Say OK", 0.1, 16, 30000));
   await probe("groq", () => compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, "Say OK", 0.1, 16, 20000));
   await probe("gemini", () => geminiChat("Say OK", 0.1, 16));
@@ -1457,7 +1513,7 @@ route("GET", /^\/api\/diag$/, async () => {
     out.push({ label: "cloudflare-image", ok: imgResp.ok && imgBytes > 1024, bytes: imgBytes, sample: imgTxt.slice(0, 60) });
   } catch (e) { out.push({ label: "cloudflare-image", ok: false, bytes: 0, err: (e as Error)?.message }); }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
-  return json({ deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, probes: out });
+  return json({ agnesKeyLen: AGNES_KEY.length, agnesTextModel: AGNES_TEXT_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, probes: out });
 });
 route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functions)", status: "ok" }));
 
