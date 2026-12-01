@@ -218,3 +218,7 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - В `/api/diag` добавлена временная проба `cloudflare-image` — удалить вместе с остальным `diag`.
 - **01.12.2026 — Groq пока не подключён.**
   - Рабочего ключа Groq (`gsk_…`) нет ни в репозитории, ни в истории сессий. Текущий `GROQ_API_KEY` в Supabase даёт `401`. Нужен ключ из `console.groq.com/keys` → затем `gh secret set GROQ_API_KEY` + workflow `sync-groq-secret.yml`. После этого Groq встанет первым в `llmComplete`.
+- **01.12.2026 — невалидный ключ Groq удалён (по просьбе владельца).**
+  - Удалён из секретов Supabase (временный workflow `del-groq-secret.yml`, `DELETE /v1/projects/{ref}/secrets` → `HTTP 200`) и из секретов GitHub (`gh secret delete GROQ_API_KEY`). Проверено: `/api/diag` → `groqKeyLen=0` (был 35).
+  - Сайт продолжает работать без Groq: текст и картинки идут через **Cloudflare** (в `/api/diag` `cloudflare-raw`/`cloudflare-image` → `ok:true`), в резерве Pollinations/`compat`.
+  - Временный workflow удалён из репозитория. `sync-groq-secret.yml` оставлен — пригодится, если появится рабочий ключ (`gsk_…`).
