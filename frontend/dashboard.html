@@ -122,6 +122,36 @@
       </div>
     </aside>
 
+    <!-- Генератор картинок -->
+    <section id="imageGen" class="rounded-2xl border border-white/10 bg-slate-900/60 p-6 lg:col-span-5">
+      <h2 class="text-2xl font-bold">Генератор картинок</h2>
+      <p class="mt-1 text-sm text-slate-400">Опишите картинку — ИИ нарисует её за 10–60 секунд. Бесплатно.</p>
+      <form id="imageForm" class="mt-5 grid gap-4 md:grid-cols-4">
+        <div class="md:col-span-3">
+          <label for="imagePrompt" class="mb-1 block text-sm font-medium text-slate-300">Описание</label>
+          <textarea id="imagePrompt" class="field" rows="2" maxlength="1000" placeholder="Например: уютная пекарня утром, свежий хлеб на витрине, тёплый свет, фотореализм"></textarea>
+        </div>
+        <div>
+          <label for="imageAspect" class="mb-1 block text-sm font-medium text-slate-300">Формат</label>
+          <select id="imageAspect" class="field">
+            <option value="square">Квадрат 1:1</option>
+            <option value="portrait">Вертикальный 2:3</option>
+            <option value="landscape">Горизонтальный 3:2</option>
+          </select>
+        </div>
+        <div class="md:col-span-4">
+          <button id="imageBtn" type="submit" class="rounded-xl bg-indigo-600 px-4 py-2.5 font-semibold text-white transition hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-60">Нарисовать</button>
+          <p class="mt-2 text-xs text-slate-500">Списывается из недельного лимита генераций вашего тарифа.</p>
+        </div>
+      </form>
+      <div id="imageResult" class="mt-5 hidden">
+        <img id="imageResultImg" class="w-full max-w-md rounded-xl border border-white/10" alt="Сгенерированное изображение" />
+        <div class="mt-2">
+          <a id="imageResultLink" class="text-sm text-indigo-300 hover:text-indigo-200" href="#" target="_blank" rel="noopener" download>Скачать изображение</a>
+        </div>
+      </div>
+    </section>
+
     <!-- Автоматизация: Telegram-каналы, маркетплейсы, ИИ-боты -->
     <section id="automation" class="rounded-2xl border border-white/10 bg-slate-900/60 p-6 lg:col-span-5">
       <h2 class="text-2xl font-bold">Автоматизация</h2>
@@ -438,7 +468,7 @@
 
   <script src="js/config.js?v=21"></script>
   <script src="js/api.js?v=18"></script>
-  <script src="js/dashboard.js?v=21"></script>
+  <script src="js/dashboard.js?v=22"></script>
   <script src="js/automation.js?v=20"></script>
 </body>
 </html>

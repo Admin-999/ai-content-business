@@ -1640,6 +1640,52 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
   });
 });
 
+// --- AI: генерация картинки по промту (свой бесплатный аналог TalePix) -------
+// Тот же движок, что для карточек: Cloudflare FLUX с резервом Pollinations.
+const IMAGE_SIZES: Record<string, [number, number]> = {
+  square: [1024, 1024],
+  portrait: [832, 1216],
+  landscape: [1216, 832],
+};
+
+route("POST", /^\/api\/image$/, async (ctx) => {
+  const user = await currentUser(ctx.req);
+  if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  const body = await ctx.req.json().catch(() => ({}));
+  const prompt = String(body.prompt || "").trim();
+  if (prompt.length < 3) return fail(422, "Опишите картинку: минимум 3 символа.");
+  if (prompt.length > 1000) return fail(422, "Описание слишком длинное: максимум 1000 символов.");
+  const [w, h] = IMAGE_SIZES[String(body.aspect || "square")] || IMAGE_SIZES.square;
+
+  const limit = weeklyLimit(user.plan);
+  const used = await usedThisWeek(user.id);
+  if (used >= limit) {
+    return fail(429,
+      `Достигнут недельный лимит: ${used} из ${limit} генераций. Лимит обновится в понедельник 00:00 UTC` +
+      (user.plan === "free" ? " — или оформите тариф PRO или PRO+." : "."));
+  }
+
+  const waitSec = await aiRateWait(user.id);
+  if (waitSec > 0) {
+    return fail(429, `Слишком часто: подождите ${waitSec} сек. и попробуйте снова.`);
+  }
+
+  const res = await generateImageBytes(prompt, w, h);
+  if (!res) return fail(502, "Не удалось создать изображение. Попробуйте ещё раз через минуту.");
+
+  const gid = uuid();
+  await sql`INSERT INTO generations (id, user_id, topic, content_type, tone, language, result, model, image_url, created_at)
+            VALUES (${gid}, ${user.id}, ${prompt}, 'image', null, 'ru', ${""}, ${"image:flux"}, ${res.url}, ${now()})`;
+  const usedAfter = used + 1;
+  return json({
+    id: gid,
+    image_url: res.url,
+    used_week: usedAfter,
+    limit,
+    remaining: Math.max(limit - usedAfter, 0),
+  });
+});
+
 // --- Оплата (тестовый режим, как и в Python-backend) ---
 route("POST", /^\/api\/subscribe$/, async (ctx) => {
   const user = await currentUser(ctx.req);

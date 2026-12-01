@@ -1,6 +1,6 @@
 // Логика личного кабинета: генерация, лимиты, история, апгрейд.
 
-const TYPE_NAMES = { post: "Пост", article: "Статья", product: "Описание товара" };
+const TYPE_NAMES = { post: "Пост", article: "Статья", product: "Описание товара", image: "Картинка" };
 
 const $ = (id) => document.getElementById(id);
 
@@ -113,9 +113,10 @@ function renderHistory(items) {
 
     const pre = document.createElement("pre");
     pre.className = "mt-2 whitespace-pre-wrap font-sans text-sm leading-relaxed text-slate-300";
-    pre.textContent = it.result;
+    pre.textContent = it.result || "";
 
     d.append(s, meta, pre);
+    if (!it.result) pre.remove();
     if (it.image_url) {
       const img = document.createElement("img");
       img.className = "mt-3 w-full max-w-xs rounded-lg border border-white/10";
@@ -310,6 +311,71 @@ async function generate(e) {
   }
 }
 
+// --- Генератор картинок (промт → изображение) -----------------------------
+// Пользуется серверным эндпоинтом /api/image (Cloudflare FLUX с резервом
+// Pollinations). Если сервер недоступен — рисуем прямо в браузере через
+// бесплатный Pollinations без ключа (см. config.js).
+const IMAGE_ASPECT = { square: [1024, 1024], portrait: [832, 1216], landscape: [1216, 832] };
+
+function buildImageFallbackUrl(prompt, aspect) {
+  const base = POLLI.IMAGE_FALLBACK;
+  if (!base) return null;
+  const size = IMAGE_ASPECT[aspect] || IMAGE_ASPECT.square;
+  const q = "?width=" + size[0] + "&height=" + size[1] + "&seed=" + Math.floor(Math.random() * 1000000000);
+  return base + encodeURIComponent(prompt) + q;
+}
+
+async function generateImage(e) {
+  e.preventDefault();
+  const prompt = ($("imagePrompt").value || "").trim();
+  if (prompt.length < 3) {
+    toast("Опишите картинку подробнее: минимум 3 символа.", "error");
+    return;
+  }
+  const aspect = $("imageAspect").value;
+  const btn = $("imageBtn");
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>Рисуем… до минуты';
+
+  try {
+    let url = null, remaining = null, offline = false;
+    try {
+      const data = await api("/api/image", { method: "POST", body: { prompt: prompt, aspect: aspect } });
+      url = data.image_url || null;
+      remaining = data.remaining;
+    } catch (err) {
+      // Сервер недоступен/упал — рисуем прямо в браузере через Pollinations.
+      const code = err && err.code;
+      if (code !== "offline" && code !== "timeout" && code !== "server") throw err;
+      const fb = buildImageFallbackUrl(prompt, aspect);
+      if (!fb) throw err;
+      url = fb;
+      offline = true;
+    }
+    if (!url) throw new Error("Не удалось создать изображение. Попробуйте ещё раз.");
+
+    const box = $("imageResult"), img = $("imageResultImg"), link = $("imageResultLink");
+    img.src = url;
+    link.href = url;
+    box.classList.remove("hidden");
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+    if (offline) {
+      toast("Готово! Картинка нарисована прямо в браузере.", "success");
+    } else {
+      toast("Готово! Осталось генераций на этой неделе: " + remaining, "success");
+      loadUsage();
+      loadHistory();
+    }
+  } catch (err) {
+    toast((err && err.message) || "Не удалось создать изображение.", "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
 // --- Оплата: отдельная страница pay.html (СБП, выбор банка) ---
 function openPay(plan) {
   const p = plan === "pro_plus" ? "pro_plus" : "pro";
@@ -472,6 +538,7 @@ async function saveProfile(e) {
   $("userEmail").textContent = localStorage.getItem("ac_email") || "";
 
   $("genForm").addEventListener("submit", generate);
+  if ($("imageForm")) $("imageForm").addEventListener("submit", generateImage);
   $("logoutBtn").addEventListener("click", () => {
     localStorage.removeItem("ac_token");
     localStorage.removeItem("ac_email");
