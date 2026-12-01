@@ -17,7 +17,7 @@
 | Что | Где лежит | Что будет, если выключить ПК |
 |---|---|---|
 | **Код, страницы, документы** | Git-репозиторий + GitHub: `https://github.com/Admin-999/ai-content-business` | Ничего. Всё сохранено в облаке GitHub. |
-| **Сайт (статика)** | GitHub Pages: `https://admin-999.github.io/ai-content-business/` (раздаётся из `frontend/`) | Продолжает работать. |
+| **Сайт (статика)** | GitHub Pages (кастомный домен): `https://ai-kontet.ru/` (раздаётся из `frontend/`) | Продолжает работать. |
 | **Сервер/API + база данных** | Supabase (облако), проект `yapnxwamxmyobnffdhvu` | Продолжает работать. |
 | **История чата (сессии OpenCode)** | Локально на этом ПК: `C:\Users\Владимир\.local\share\opencode\opencode.db` | Сохраняется, открывается заново в самом приложении. |
 
@@ -38,7 +38,7 @@
 - Коммиты: `a486b41`, `58de99c` (в `main`, запушено).
 
 ### Админ-панель (работает)
-- `https://admin-999.github.io/ai-content-business/admin.html`
+- `https://ai-kontet.ru/admin.html`
 - Бэкенд-маршруты `/api/admin/*` в `supabase/functions/api/index.ts`, доступ по `requireAdmin` / `ADMIN_EMAIL` (= `vsvolodin2014@gmail.com`), Edge Function версия 10 (ACTIVE).
 - В базе 3 реальных пользователя: `vsvolodin2014@gmail.com`, `czk.vivia@gmail.com`, `owner@ai-content.local`.
 
@@ -77,7 +77,7 @@
 1. Вставить ссылки в `frontend/js/pay-config.js`.
 2. Поднять версии `?v=2` у `pay.js` и `pay-config.js` в `frontend/pay.html`.
 3. Запушить `frontend/**` в `main`; дождаться GitHub Pages.
-4. Проверить на живом сайте: `https://admin-999.github.io/ai-content-business/pay.html?plan=pro`.
+4. Проверить на живом сайте: `https://ai-kontet.ru/pay.html?plan=pro`.
 
 ### Шаг C. Проверка
 - На телефоне: кнопка «Перейти к оплате» → список банков → приложение с заполненными получателем и суммой.
