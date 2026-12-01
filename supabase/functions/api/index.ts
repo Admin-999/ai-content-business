@@ -657,11 +657,21 @@ async function describeImage(
 }
 
 // --- Генерация картинок (бесплатный Pollinations, ключ не нужен) -------------
-function imagePrompt(topic: string, contentType: string): string {
+// Собирает промпт для картинки строго по теме поста. Тему даём первому, чтобы
+// она доминировала; при наличии текста поста добавляем короткий смысловой
+// ориентир, чтобы картинка была именно про этот пост, а не «в общем».
+function imagePrompt(topic: string, contentType: string, text?: string): string {
   const style = contentType === "product"
     ? "professional product photo, clean bright background, studio lighting, high detail, centered"
     : "bright modern illustration, high quality, detailed";
-  return `${topic}. ${style}, no watermark, no text, no letters`;
+  let subject = topic.trim();
+  if (text) {
+    // Берём первое осмысленное предложение текста как уточнение сюжета.
+    const firstSentence = text.replace(/\s+/g, " ").split(/(?<=[.!?])\s/)[0] || "";
+    const clean = firstSentence.replace(/[«»"'#*_]/g, "").trim().slice(0, 140);
+    if (clean.length >= 12 && clean.length <= 140) subject = `${topic}. ${clean}`;
+  }
+  return `Main subject: ${subject}. ${style}, single clear scene about the topic, no watermark, no text, no letters`;
 }
 
 // Генерирует картинку по тексту и сохраняет её в хранилище. Возвращает байты,
@@ -1848,7 +1858,7 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
     return fail(502, `Сервис генерации временно недоступен, попробуйте ещё раз через минуту. (${e})`);
   }
 
-  const imageUrl = await generateImage(imagePrompt(topic, contentType));
+  const imageUrl = await generateImage(imagePrompt(topic, contentType, text));
 
   const gid = uuid();
   await sql`INSERT INTO generations (id, user_id, topic, content_type, tone, language, result, model, image_url, created_at)

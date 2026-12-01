@@ -290,9 +290,9 @@ async function generate(e) {
 
     $("resultCard").classList.remove("hidden");
     $("resultText").textContent = content;
-    // Картинку всегда рисуем через Pollinations: с ключом она без водяного знака.
-    // Резерв — картинка сервера (если была) либо вариант без ключа.
-    showResultImage(imgs.primary, serverImage || imgs.fallback);
+    // Основная картинка — серверная (Agnes → Cloudflare), она по теме текста.
+    // Pollinations — только резерв, если сервер картинку не вернул.
+    showResultImage(serverImage || imgs.primary, serverImage ? imgs.primary : imgs.fallback);
     $("resultCard").scrollIntoView({ behavior: "smooth", block: "nearest" });
 
     if (offline) {
