@@ -66,7 +66,7 @@ const BACKEND_URL = `${SUPABASE_URL}/functions/v1/api`;
 const TOKEN_TTL_DAYS = 7;
 const LIMITS: Record<string, number> = { free: 5, pro: 100, pro_plus: 300 };
 const PRO_PRICE_RUB = 299;
-const PRO_PLUS_PRICE_RUB = 990;
+const PRO_PLUS_PRICE_RUB = 499;
 const PRO_PERIOD_DAYS = 30;
 const BOT_DAILY_REPLY_LIMIT = 200;
 
