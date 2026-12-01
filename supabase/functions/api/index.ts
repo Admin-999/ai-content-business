@@ -249,6 +249,34 @@ function weeklyLimit(plan: string): number {
   return LIMITS[plan] ?? LIMITS.free;
 }
 
+// Защита от пиков: не чаще одного AI-запроса в 10 секунд на пользователя.
+// Решение принимает один атомарный INSERT ... ON CONFLICT, поэтому параллельные
+// запросы не обходят лимит. Если таблица или база недоступны, запрос пропускаем:
+// ограничитель не должен ломать генерацию.
+let aiRateReady: Promise<unknown> | null = null;
+
+async function aiRateWait(userId: string): Promise<number> {
+  try {
+    aiRateReady ??= sql`CREATE TABLE IF NOT EXISTS ai_rate_limits (
+      user_id text PRIMARY KEY, last_at timestamptz NOT NULL)`;
+    await aiRateReady;
+    const taken = await sql<{ user_id: string }[]>`
+      INSERT INTO ai_rate_limits (user_id, last_at) VALUES (${userId}, now())
+      ON CONFLICT (user_id) DO UPDATE SET last_at = now()
+        WHERE ai_rate_limits.last_at <= now() - interval '10 seconds'
+      RETURNING user_id`;
+    if (taken.length) return 0;
+    const left = await sql<{ wait: number }[]>`
+      SELECT GREATEST(1, CEIL(EXTRACT(EPOCH FROM (last_at + interval '10 seconds' - now()))))::int AS wait
+      FROM ai_rate_limits WHERE user_id = ${userId}`;
+    return left.length ? Number(left[0].wait) : 10;
+  } catch (e) {
+    console.error("ai rate limit skipped:", e);
+    aiRateReady = null;
+    return 0;
+  }
+}
+
 // --- AI: генерация текста ---------------------------------------------------
 const GEN_TASKS: Record<string, string> = {
   post: "Напиши вовлекающий пост для социальных сетей на тему: «{topic}». " +
@@ -1570,6 +1598,11 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
       (user.plan === "free" ? " — или оформите тариф PRO или PRO+." : "."));
   }
 
+  const waitSec = await aiRateWait(user.id);
+  if (waitSec > 0) {
+    return fail(429, `Слишком часто: подождите ${waitSec} сек. и попробуйте снова.`);
+  }
+
   let text: string, model: string;
   try {
     [text, model] = await generateContent(topic, contentType, tone, language);
@@ -2136,6 +2169,11 @@ route("POST", /^\/api\/channels\/([^/]+)\/publish$/, async (ctx, m) => {
     return fail(429, `Недельный лимит генераций исчерпан (${used} из ${limit}). Обновите тариф или попробуйте на следующей неделе.`);
   }
 
+  const waitSec = await aiRateWait(user.id);
+  if (waitSec > 0) {
+    return fail(429, `Слишком часто: подождите ${waitSec} сек. и попробуйте снова.`);
+  }
+
   const res = await publishChannelOnce(ch, now());
   await logPost(cid, user.id, res.text, res.status, res.error);
   if (res.status !== "sent") return fail(502, res.error || "Не удалось опубликовать пост.");
@@ -2299,6 +2337,11 @@ route("POST", /^\/api\/wb\/cards$/, async (ctx) => {
   let used = await usedThisWeek(user.id);
   if (used >= limit) {
     return fail(429, `Достигнут недельный лимит: ${used} из ${limit} генераций. Лимит обновится в понедельник 00:00 UTC.`);
+  }
+
+  const waitSec = await aiRateWait(user.id);
+  if (waitSec > 0) {
+    return fail(429, `Слишком часто: подождите ${waitSec} сек. и попробуйте снова.`);
   }
 
   const mpName = MARKETPLACES[platform].name;

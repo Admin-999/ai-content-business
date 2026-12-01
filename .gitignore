@@ -16,6 +16,10 @@ venv/
 node_modules/
 .vercel/
 
+# Локальные файлы с ключами (не коммитить)
+cf_keys.json
+*.keys.json
+
 # Служебное
 .DS_Store
 

@@ -240,3 +240,9 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - В зоне `ai-kontet.ru` (reg.ru) ресурсные записи заменены на GitHub Pages: четыре A для корня (`185.199.108.153`, `.109.153`, `.110.153`, `.111.153`) вместо парковки `95.163.244.138`; вместо `A www` добавлен CNAME `www → admin-999.github.io`.
   - Добавлен файл `frontend/CNAME` (`ai-kontet.ru`) — нужен, чтобы кастомный домен не сбрасывался при деплое через Actions (`upload-pages-artifact` → `deploy-pages`).
   - Обновлены ссылки на новый адрес: `index.html` (`og:url`), `offer.html`, `requisites.html` — `https://admin-999.github.io/ai-content-business/` → `https://ai-kontet.ru/`. Корневых абсолютных путей (`/assets`) в фронтенде нет, поэтому переход на корень домена безопасен.
+- **01.12.2026 — защита от пиков: не чаще одного AI-запроса в 10 секунд на пользователя.**
+  - В `supabase/functions/api/index.ts` добавлена `aiRateWait(userId)`: таблица `ai_rate_limits (user_id, last_at)` создаётся идемпотентно (`CREATE TABLE IF NOT EXISTS`), решение принимается одним атомарным `INSERT ... ON CONFLICT ... WHERE last_at <= now() - 10 s`. Параллельные запросы не обходят лимит.
+  - Ограничение стоит в трёх местах, где тратится AI: `POST /api/generate`, `POST /api/channels/:id/publish`, `POST /api/wb/cards`. Ответ: 429 с текстом «Слишком часто: подождите N сек.» (фронтенд показывает `detail`).
+  - Сбой таблицы или базы не блокирует генерацию: запрос пропускается, ошибка пишется в лог.
+  - Недельный лимит проверяется раньше, поэтому пользователь у лимита получает прежнее сообщение.
+  - Проверка типов через Deno 2.9.8: 5 ошибок `Uint8Array<ArrayBufferLike>` в старом коде (строки 196, 594, 1005, 1057, 1309), в новых вставках ошибок нет.
