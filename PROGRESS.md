@@ -234,3 +234,9 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Фронтенд: подписи «в день» → «в неделю» на `index.html`, `dashboard.html`, `pay.html`, `offer.html`, `refund.html`, `terms.html`, `admin.html`, `telegram-channel-setup.html`, `marketplaces-setup.html`; в `dashboard.js` («На этой неделе: …»), `automation.js` и `admin.js` — поля `used_week`.
   - Версии скриптов подняты: `dashboard.js?v=21`, `automation.js?v=20`, `admin.js?v=2`, `pay.js?v=3`, `pay-config.js?v=3`.
   - Легаси-бэкенд на Python (`backend/`, `render.yaml`) не менялся — живой сайт ходит на Supabase Edge Function (`frontend/js/config.js` → `API_URL`).
+- **01.12.2026 — сайт привязан к домену `ai-kontet.ru` (reg.ru).**
+  - Домен проверен через whois реестра `.ru`: `AI-KONTET.RU` куплен на **reg.ru** 01.12.2026 (DNS `ns1.reg.ru`/`ns2.reg.ru`). Похожий `ai-kontent.ru` — другой домен на RU-CENTER, к проекту не относится.
+  - В GitHub Pages задан кастомный домен (`Settings → Pages → Custom domain` = `ai-kontet.ru`, через API `PUT /repos/.../pages`). HTTPS GitHub выдаст автоматически после подтверждения DNS (бесплатно), затем включим `https_enforced`.
+  - В зоне `ai-kontet.ru` (reg.ru) ресурсные записи заменены на GitHub Pages: четыре A для корня (`185.199.108.153`, `.109.153`, `.110.153`, `.111.153`) вместо парковки `95.163.244.138`; вместо `A www` добавлен CNAME `www → admin-999.github.io`.
+  - Добавлен файл `frontend/CNAME` (`ai-kontet.ru`) — нужен, чтобы кастомный домен не сбрасывался при деплое через Actions (`upload-pages-artifact` → `deploy-pages`).
+  - Обновлены ссылки на новый адрес: `index.html` (`og:url`), `offer.html`, `requisites.html` — `https://admin-999.github.io/ai-content-business/` → `https://ai-kontet.ru/`. Корневых абсолютных путей (`/assets`) в фронтенде нет, поэтому переход на корень домена безопасен.
