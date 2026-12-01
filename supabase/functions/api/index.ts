@@ -1590,6 +1590,13 @@ route("GET", /^\/api\/diag$/, async () => {
     try { const j = JSON.parse(imgTxt); if (j && j.result && j.result.image) imgBytes = b64urlDecode(j.result.image).length; } catch (_) { /* ignore */ }
     out.push({ label: "cloudflare-image", ok: imgResp.ok && imgBytes > 1024, bytes: imgBytes, sample: imgTxt.slice(0, 60) });
   } catch (e) { out.push({ label: "cloudflare-image", ok: false, bytes: 0, err: (e as Error)?.message }); }
+  try {
+    // Проверка запасного распознавания: 1×1 пиксель через vision-модель Cloudflare.
+    const onePx = b64urlDecode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+    const vResp = await fetch("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/" + CF_VISION_MODEL, { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + CF_TOKEN }, body: JSON.stringify({ prompt: "What color is this image? Answer in one word.", image: Array.from(onePx) }), signal: AbortSignal.timeout(60000) });
+    const vTxt = await vResp.text();
+    out.push({ label: "cloudflare-vision", ok: vResp.ok, ms: 0, sample: vTxt.slice(0, 160) });
+  } catch (e) { out.push({ label: "cloudflare-vision", ok: false, ms: 0, err: (e as Error)?.message }); }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
   return json({ agnesKeyLen: AGNES_KEY.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, probes: out });
 });
