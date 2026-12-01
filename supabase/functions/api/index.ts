@@ -306,13 +306,27 @@ const GEN_TASKS: Record<string, string> = {
     "списком, краткое описание, призыв к действию.",
 };
 
-function buildPrompt(topic: string, contentType: string, tone: string, language: string): string {
+// Приёмы для разнообразия: чтобы повторные генерации не были похожи друг на друга.
+const CREATIVE_ANGLES = [
+  "начни с неожиданного вопроса к читателю",
+  "начни с яркого сравнения или метафоры",
+  "начни с конкретного числа или факта",
+  "построй текст на контрасте «как обычно» и «как лучше»",
+  "вплети короткую историю от первого лица",
+  "разбей текст на короткие энергичные фразы",
+  "сначала назови типичную ошибку, потом объясни, как правильно",
+  "сделай акцент на конкретной выгоде именно для читателя",
+];
+
+function buildPrompt(topic: string, contentType: string, tone: string, language: string, variant = 0): string {
   const task = (GEN_TASKS[contentType] || GEN_TASKS.post).replace("{topic}", topic);
   const toneLine = tone ? `Тон текста: ${tone}.` : "";
   const langLine = language === "ru" ? "русском" : language === "en" ? "английском" : language;
+  const angle = CREATIVE_ANGLES[Math.abs(variant) % CREATIVE_ANGLES.length];
   return "Ты — профессиональный коммерческий копирайтер с опытом 10 лет.\n" +
     `Задача: ${task}\n` +
     `${toneLine}\n` +
+    `Приём подачи (обязательно соблюдай): ${angle}.\n` +
     `Напиши текст на ${langLine} языке.\n` +
     "В ответе выведи только готовый текст, без пояснений и служебных пометок.\n" +
     "Не используй Markdown-разметку (звёздочки, решётки, подчёркивания) — только чистый текст.";
@@ -446,7 +460,9 @@ async function generateContent(
   tone: string,
   language: string,
 ): Promise<[string, string]> {
-  return await llmComplete(buildPrompt(topic, contentType, tone, language));
+  // Случайный приём подачи, чтобы повторные генерации не были похожи.
+  const variant = Math.floor(Math.random() * 1000);
+  return await llmComplete(buildPrompt(topic, contentType, tone, language, variant));
 }
 
 // Распознавание фото товара (vision). Пробует провайдеров по очереди и
@@ -1130,10 +1146,27 @@ function visionPrompt(): string {
     "Пиши связным текстом, 3–5 предложений, без советов и оценки качества.";
 }
 
+// Разные «голоса» описания, чтобы карточки разных товаров не были похожи.
+const CARD_VOICES = [
+  "деловой и конкретный: факты, выгоды, цифры",
+  "живой и тёплый: расскажи о товаре так, будто советуешь другу",
+  "экспертный: подчеркни материалы, технологию и качество",
+  "динамичный: короткие энергичные фразы, акцент на результате",
+  "доверительный: объясни, кому и для каких задач подойдёт товар",
+];
+
+function hashStr(s: string): number {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
+  return Math.abs(h);
+}
+
 function cardPrompt(name: string, price: number, visionText: string | null, platform: string): string {
   const mp = MARKETPLACES[platform] || MARKETPLACES.wb;
   const visionLine = visionText ? `- Что видно на фото: ${visionText}\n` : "";
+  const voice = CARD_VOICES[hashStr(platform + "|" + name) % CARD_VOICES.length];
   return `${mp.persona}\n` +
+    `Стиль описания (соблюдай): ${voice}.\n` +
     `Данные товара:\n- Название: ${name}\n- Цена: ${price} руб.\n` +
     visionLine +
     "Составь карточку товара. Верни СТРОГО один JSON-объект без markdown и пояснений:\n" +
@@ -2317,11 +2350,77 @@ type PubChannel = {
   access_token: string | null; ig_user_id: string | null; token_expires_at: Date | null;
 };
 
-function channelSubject(platform: string, title: string, description: string): string {
-  if (platform === "instagram") {
-    return `Пост для Instagram-аккаунта «${title}» (публикуется как картинка с подписью). О чём аккаунт: ${description}`;
-  }
-  return `Пост для Telegram-канала «${title}». О чём канал: ${description}`;
+// --- Вариативность автопостинга: ракурс, стиль и формат чередуются между постами ---
+const AUTOPOST_ANGLES = [
+  "полезный практический совет по теме канала",
+  "закулисье: как это устроено или как это делается",
+  "ответ на частый вопрос подписчиков",
+  "короткая история или кейс из практики",
+  "подборка или топ (например, 3–5 пунктов)",
+  "разбор популярного мифа или типичной ошибки",
+  "анонс или напоминание о предложении, событии, новинке",
+  "вовлекающий вопрос к аудитории, приглашающий к обсуждению",
+  "чек-лист действий, который можно применить сразу",
+];
+
+const AUTOPOST_STYLES = [
+  "дружелюбный и живой, как совет знакомого",
+  "экспертный и уверенный, с фактами",
+  "интригующий: начни с неожиданного вопроса или загадки",
+  "с лёгким юмором и самоиронией",
+  "вдохновляющий и эмоциональный",
+  "короткий и дерзкий, рублеными фразами",
+  "доверительный, от первого лица, личный опыт",
+  "спокойный и информативный, без воды",
+];
+
+const AUTOPOST_FORMATS = [
+  "обычный связный текст на 2–4 абзаца",
+  "пост-список: короткое вступление и 3–5 пунктов",
+  "пост-история: одна короткая сценка с выводом",
+  "пост-вопрос: начни с вопроса читателю и раскрой ответ",
+];
+
+function buildChannelPostPrompt(params: {
+  platform: string; title: string; description: string; tone: string;
+  seq: number; previous: string[];
+}): string {
+  const { platform, title, description, tone, seq, previous } = params;
+  const angle = AUTOPOST_ANGLES[seq % AUTOPOST_ANGLES.length];
+  const style = AUTOPOST_STYLES[Math.floor(seq / AUTOPOST_ANGLES.length) % AUTOPOST_STYLES.length];
+  const format = AUTOPOST_FORMATS[seq % AUTOPOST_FORMATS.length];
+  const context = platform === "instagram"
+    ? `Пост для Instagram-аккаунта «${title}» (публикуется как картинка с подписью). О чём аккаунт: ${description}`
+    : `Пост для Telegram-канала «${title}». О чём канал: ${description}`;
+  const avoid = previous.length
+    ? "\nНиже уже опубликованные посты — НЕ повторяй их темы, первые фразы, структуру и хештеги:\n" +
+      previous.map((p, i) => `  ${i + 1}. ${String(p).replace(/\s+/g, " ").slice(0, 160)}`).join("\n") + "\n"
+    : "";
+  return "Ты — опытный SMM-редактор и копирайтер, который ведёт соцсети много лет.\n" +
+    `Контекст: ${context}.\n` +
+    "Придумай НОВЫЙ пост на тему, уместную для этого канала, и обязательно следуй заданному ракурсу, стилю и формату.\n" +
+    `Ракурс подачи: ${angle}.\n` +
+    `Стиль изложения: ${style}${tone ? ` (тональность бренда: ${tone})` : ""}.\n` +
+    `Формат: ${format}.\n` +
+    "Объём 120–220 слов. Первый абзац должен цеплять внимание. В конце — призыв к действию и 3–5 уместных хештегов.\n" +
+    avoid +
+    "Пиши на русском языке. Выведи только готовый текст поста, без пояснений и служебных пометок. Без Markdown-разметки.";
+}
+
+// Сколько всего постов уже сохранялось по каналу — задаёт позицию в ротации стилей.
+async function channelPostCount(channelId: string): Promise<number> {
+  const rows = await sql<{ n: number }[]>`
+    SELECT COUNT(*)::int AS n FROM channel_posts WHERE channel_id = ${channelId}`;
+  return rows[0]?.n || 0;
+}
+
+// Последние опубликованные тексты канала — чтобы модель не повторялась.
+async function lastChannelPostTexts(channelId: string, n: number): Promise<string[]> {
+  const rows = await sql<{ text: string }[]>`
+    SELECT text FROM channel_posts
+    WHERE channel_id = ${channelId} AND status = 'sent'
+    ORDER BY created_at DESC LIMIT ${n}`;
+  return rows.map((r) => String(r.text || "")).filter(Boolean);
 }
 
 // Публикация одного поста в канал. Возвращает {status, text, error}.
@@ -2336,7 +2435,12 @@ async function publishChannelOnce(ch: PubChannel, ts: Date): Promise<{ status: s
 
   let text: string, model: string;
   try {
-    [text, model] = await generateContent(channelSubject(platform, ch.title, ch.description), "post", ch.tone, "ru");
+    const seq = await channelPostCount(ch.id);
+    const previous = await lastChannelPostTexts(ch.id, 3);
+    const prompt = buildChannelPostPrompt({
+      platform, title: ch.title, description: ch.description, tone: ch.tone, seq, previous,
+    });
+    [text, model] = await llmComplete(prompt, 0.9);
   } catch (e) {
     return { status: "failed", text: "", error: String(e) };
   }
