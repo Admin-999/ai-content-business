@@ -48,6 +48,11 @@ const VISION_MODEL = (Deno.env.get("VISION_MODEL") || "").trim();
 const GROQ_TEXT_MODEL = (Deno.env.get("GROQ_TEXT_MODEL") || "llama-3.3-70b-versatile").trim();
 const OPENROUTER_KEY = (Deno.env.get("OPENROUTER_API_KEY") || "").trim();
 const OPENROUTER_MODEL = (Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-3.3-70b-instruct:free").trim();
+// DeepSeek — официальный API (OpenAI-совместимый), доступ по ключу. Провайдер
+// спит, пока не задан DEEPSEEK_API_KEY, поэтому без ключа ничего не меняется.
+const DEEPSEEK_KEY = (Deno.env.get("DEEPSEEK_API_KEY") || "").trim();
+const DEEPSEEK_MODEL = (Deno.env.get("DEEPSEEK_MODEL") || "deepseek-chat").trim();
+const DEEPSEEK_BASE = (Deno.env.get("DEEPSEEK_BASE_URL") || "https://api.deepseek.com").replace(/\/$/, "");
 // Картинки: ключ Pollinations (Pollen) убирает водяной знак и повышает лимит.
 const IMAGE_KEY = (Deno.env.get("IMAGE_API_KEY") || "").trim();
 // Бесплатные провайдеры без VPN: Cloudflare Workers AI и Hugging Face.
@@ -355,7 +360,14 @@ async function geminiChat(prompt: string, temperature: number, maxTokens: number
 async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096): Promise<[string, string]> {
   const attempts: any[] = [];
 
-  // Основной провайдер - Groq: свой бесплатный лимит, быстрый и точный русский.
+  // DeepSeek — основной текстовый провайдер (по запросу владельца). Работает
+  // только при наличии DEEPSEEK_API_KEY, иначе шаг пропускается.
+  if (DEEPSEEK_KEY) {
+    attempts.push(["deepseek:" + DEEPSEEK_MODEL, () =>
+      compatChat(DEEPSEEK_BASE, DEEPSEEK_KEY, DEEPSEEK_MODEL, prompt, temperature, Math.min(maxTokens, 4096), 40000)]);
+  }
+
+  // Основной запасной провайдер - Groq: свой бесплатный лимит, быстрый и точный русский.
   if (GROQ_API_KEY) {
     attempts.push(["groq:" + GROQ_TEXT_MODEL, () =>
       compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
@@ -1428,6 +1440,7 @@ route("GET", /^\/api\/diag$/, async () => {
       out.push({ label, ok: false, ms: Date.now() - t0, err: (e as Error)?.message });
     }
   };
+  await probe("deepseek", () => compatChat(DEEPSEEK_BASE, DEEPSEEK_KEY, DEEPSEEK_MODEL, "Say OK", 0.1, 16, 30000));
   await probe("groq", () => compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, "Say OK", 0.1, 16, 20000));
   await probe("gemini", () => geminiChat("Say OK", 0.1, 16));
   await probe("pollinations", () => compatChat("https://text.pollinations.ai/openai", "", "openai", "Say OK", 0.1, 16, 30000));
@@ -1444,7 +1457,7 @@ route("GET", /^\/api\/diag$/, async () => {
     out.push({ label: "cloudflare-image", ok: imgResp.ok && imgBytes > 1024, bytes: imgBytes, sample: imgTxt.slice(0, 60) });
   } catch (e) { out.push({ label: "cloudflare-image", ok: false, bytes: 0, err: (e as Error)?.message }); }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
-  return json({ groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, probes: out });
+  return json({ deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, probes: out });
 });
 route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functions)", status: "ok" }));
 
