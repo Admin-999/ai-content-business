@@ -212,3 +212,9 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Сначала `cloudflare-raw` в `/api/diag` давал `401` с серверов: токен работал с домашнего ПК, но не из GitHub/Supabase → у токена была привязка к IP (`Client IP Address Filtering`). **Владелец очистил IP-фильтр** → CF заработал и из GitHub (`chat HTTP 200`), и из Supabase (`cloudflare-raw: ok:true`, ответ `OK`).
   - Порядок в `llmComplete`: `groq` (ключ невалиден) → `gemini` (не задан) → `openrouter` (нет) → **`cloudflare` (работает)** → `huggingface` (нет) → `pollinations` → `compat`. То есть фактически текст теперь идёт через Cloudflare; при желании Pollinations можно вернуть выше CF.
   - `GROQ_API_KEY` в Supabase невалиден (`401`; ключ 35 символов на `sk_`, а у Groq — `gsk_…`); `GEMINI_API_KEY` не задан.
+- **01.12.2026 — картинки через Cloudflare Workers AI (FLUX).**
+  - В `generateImageBytes` (`index.ts`) добавлен первый источник — Cloudflare `@cf/black-forest-labs/flux-1-schnell` (`POST /ai/run/...`, ответ — base64 JPEG). Если CF недоступен, работают прежние Pollinations (с ключом `IMAGE_API_KEY` или без). CF включается автоматически, если заданы `CF_ACCOUNT_ID`/`CF_API_TOKEN`.
+  - Проверено после деплоя: проба `cloudflare-image` в `/api/diag` → `ok:true, bytes=242731` (JPEG). Edge Function `api` пере-задеплоена, smoke-test (`/api/health`) пройден.
+  - В `/api/diag` добавлена временная проба `cloudflare-image` — удалить вместе с остальным `diag`.
+- **01.12.2026 — Groq пока не подключён.**
+  - Рабочего ключа Groq (`gsk_…`) нет ни в репозитории, ни в истории сессий. Текущий `GROQ_API_KEY` в Supabase даёт `401`. Нужен ключ из `console.groq.com/keys` → затем `gh secret set GROQ_API_KEY` + workflow `sync-groq-secret.yml`. После этого Groq встанет первым в `llmComplete`.
