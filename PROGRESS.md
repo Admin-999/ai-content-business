@@ -269,3 +269,11 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - В `/api/diag` добавлены проба `agnes` и поля `agnesKeyLen`, `agnesTextModel`, `agnesImageModel`.
   - Ключ заливается workflow `sync-agnes-secret.yml`: сначала добавить секрет `AGNES_API_KEY` в сам репозиторий (Settings → Secrets and variables → Actions), затем запустить workflow вручную. Значение в логах не печатается.
   - Проверка типов Deno 2.9.8: новых ошибок нет.
+- **01.12.2026 — единый порядок провайдеров для всего функционала: Agnes (1) → Cloudflare (2) → Pollinations (3).**
+  - Запрос владельца: чтобы Agnes выполнял весь функционал сайта, а Cloudflare и Pollinations были запасными по этой цепочке.
+  - **Текст** (`llmComplete`): Agnes первым, Cloudflare вторым, Pollinations третьим; ниже — прочие резервы (DeepSeek/Groq/Gemini/OpenRouter/HF, спят без ключей).
+  - **Картинки** (`generateImageBytes`): Agnes (`agnes-image-2.1-flash`) первым, Cloudflare FLUX вторым, Pollinations третьим.
+  - **Распознавание фото товара** (vision, `describeImage`): раньше был только Gemini/Groq/свой прокси. Теперь добавлены Agnes и Cloudflare: Agnes → Cloudflare → Pollinations → прочие резервы. Для Agnes используется публичный URL фото (сохранённого в Supabase Storage), Cloudflare — родной формат (массив байт, модель `@cf/meta/llama-3.2-11b-vision-instruct`).
+  - **Важно:** модель `agnes-2.5-flash` **выведена из эксплуатации 30.11.2026**. Текст и vision переведены на `agnes-3.0-flash` (поддерживает текст, картинки и кадры видео). Секрет `AGNES_VISION_MODEL` (по умолчанию = текстовая модель).
+  - Секреты: добавлены `AGNES_VISION_MODEL`, `CF_VISION_MODEL`. В `/api/diag` добавлены поля `agnesVisionModel`, `cfVisionModel`.
+  - Проверка типов Deno 2.9.8: новых ошибок нет.

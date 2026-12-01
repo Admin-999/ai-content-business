@@ -57,7 +57,10 @@ const DEEPSEEK_BASE = (Deno.env.get("DEEPSEEK_BASE_URL") || "https://api.deepsee
 // ключу. Провайдер спит, пока не задан AGNES_API_KEY.
 const AGNES_KEY = (Deno.env.get("AGNES_API_KEY") || "").trim();
 const AGNES_BASE = (Deno.env.get("AGNES_BASE_URL") || "https://apihub.agnes-ai.com/v1").replace(/\/$/, "");
-const AGNES_TEXT_MODEL = (Deno.env.get("AGNES_TEXT_MODEL") || "agnes-2.5-flash").trim();
+// Внимание: agnes-2.5-flash выведена из эксплуатации 30.11.2026. Актуальная модель —
+// Agnes 3.0 Flash: она же читает изображения (vision) и используется для фото товара.
+const AGNES_TEXT_MODEL = (Deno.env.get("AGNES_TEXT_MODEL") || "agnes-3.0-flash").trim();
+const AGNES_VISION_MODEL = (Deno.env.get("AGNES_VISION_MODEL") || AGNES_TEXT_MODEL).trim();
 const AGNES_IMAGE_MODEL = (Deno.env.get("AGNES_IMAGE_MODEL") || "agnes-image-2.1-flash").trim();
 // Картинки: ключ Pollinations (Pollen) убирает водяной знак и повышает лимит.
 const IMAGE_KEY = (Deno.env.get("IMAGE_API_KEY") || "").trim();
@@ -65,6 +68,8 @@ const IMAGE_KEY = (Deno.env.get("IMAGE_API_KEY") || "").trim();
 const CF_ACCOUNT = (Deno.env.get("CF_ACCOUNT_ID") || "").trim();
 const CF_TOKEN = (Deno.env.get("CF_API_TOKEN") || "").trim();
 const CF_MODEL = (Deno.env.get("CF_MODEL") || "@cf/meta/llama-3.3-70b-instruct-fp8-fast").trim();
+// Распознавание изображений на Cloudflare (запасной провайдер после Agnes).
+const CF_VISION_MODEL = (Deno.env.get("CF_VISION_MODEL") || "@cf/meta/llama-3.2-11b-vision-instruct").trim();
 const HF_TOKEN = (Deno.env.get("HF_TOKEN") || "").trim();
 const HF_MODEL = (Deno.env.get("HF_MODEL") || "meta-llama/Llama-3.3-70B-Instruct").trim();
 
@@ -366,21 +371,30 @@ async function geminiChat(prompt: string, temperature: number, maxTokens: number
 async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096): Promise<[string, string]> {
   const attempts: any[] = [];
 
-  // Agnes AI — основной текстовый провайдер (официальный API, OpenAI-совместимый).
-  // Работает только при наличии AGNES_API_KEY, иначе шаг пропускается.
+  // Порядок задан владельцем: Agnes (1) → Cloudflare (2) → Pollinations (3).
+  // Ниже — прочие бесплатные резервы (спят, пока не заданы их ключи).
+
+  // 1) Agnes AI — основной провайдер текста (официальный API, OpenAI-совместимый).
   if (AGNES_KEY) {
     attempts.push(["agnes:" + AGNES_TEXT_MODEL, () =>
       compatChat(AGNES_BASE, AGNES_KEY, AGNES_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 4096), 40000)]);
   }
 
-  // DeepSeek — запасной текстовый провайдер. Работает
-  // только при наличии DEEPSEEK_API_KEY, иначе шаг пропускается.
+  // 2) Cloudflare Workers AI — запасной провайдер текста.
+  if (CF_ACCOUNT && CF_TOKEN) {
+    attempts.push(["cloudflare:" + CF_MODEL, () =>
+      compatChat("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1", CF_TOKEN, CF_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 30000)]);
+  }
+
+  // 3) Pollinations без ключа — третий запасной, работает всегда.
+  attempts.push(["pollinations:openai", () =>
+    compatChat("https://text.pollinations.ai/openai", "", "openai", prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
+
+  // Прочие бесплатные резервы подключаются, только если заданы их ключи.
   if (DEEPSEEK_KEY) {
     attempts.push(["deepseek:" + DEEPSEEK_MODEL, () =>
       compatChat(DEEPSEEK_BASE, DEEPSEEK_KEY, DEEPSEEK_MODEL, prompt, temperature, Math.min(maxTokens, 4096), 40000)]);
   }
-
-  // Основной запасной провайдер - Groq: свой бесплатный лимит, быстрый и точный русский.
   if (GROQ_API_KEY) {
     attempts.push(["groq:" + GROQ_TEXT_MODEL, () =>
       compatChat("https://api.groq.com/openai/v1", GROQ_API_KEY, GROQ_TEXT_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
@@ -392,18 +406,10 @@ async function llmComplete(prompt: string, temperature = 0.8, maxTokens = 4096):
     attempts.push(["openrouter:" + OPENROUTER_MODEL, () =>
       compatChat("https://openrouter.ai/api/v1", OPENROUTER_KEY, OPENROUTER_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 25000)]);
   }
-  if (CF_ACCOUNT && CF_TOKEN) {
-    attempts.push(["cloudflare:" + CF_MODEL, () =>
-      compatChat("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1", CF_TOKEN, CF_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 30000)]);
-  }
   if (HF_TOKEN) {
     attempts.push(["huggingface:" + HF_MODEL, () =>
       compatChat("https://router.huggingface.co/v1", HF_TOKEN, HF_MODEL, prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
   }
-  // Бесплатный Pollinations без ключа: на практике даёт связный русский текст
-  // строго по теме, поэтому стоит выше общего прокси из секретов.
-  attempts.push(["pollinations:openai", () =>
-    compatChat("https://text.pollinations.ai/openai", "", "openai", prompt, temperature, Math.min(maxTokens, 2048), 40000)]);
   // Последний рубеж: то, что настроено в секретах (общий бесплатный прокси).
   // Иногда отвечает не по теме, поэтому пробуем его только после Pollinations.
   if (LLM_BASE && LLM_MODEL) {
@@ -452,9 +458,81 @@ function geminiText(data: any): string {
   return parts.map((p: any) => String(p?.text || "")).join("").trim();
 }
 
-async function describeImage(imageBytes: Uint8Array, mime: string, prompt: string): Promise<[string, string] | null> {
+// Запрос с изображением к OpenAI-совместимому провайдеру (vision).
+// imageRef — либо публичный URL картинки, либо base64 (тогда оборачиваем в data URI).
+async function compatVision(
+  base: string,
+  key: string,
+  model: string,
+  prompt: string,
+  mime: string,
+  imageRef: string,
+  timeoutMs = 60000,
+): Promise<string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (key) headers.Authorization = "Bearer " + key;
+  const url = imageRef.startsWith("http") ? imageRef : `data:${mime};base64,${imageRef}`;
+  const resp = await fetch(base + "/chat/completions", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model,
+      messages: [{ role: "user", content: [
+        { type: "text", text: prompt },
+        { type: "image_url", image_url: { url } },
+      ] }],
+      temperature: 0.4,
+      max_tokens: 2048,
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  const data = await resp.json().catch(() => null);
+  return String(data?.choices?.[0]?.message?.content || "").trim();
+}
+
+// Распознавание изображения на Cloudflare Workers AI (родной формат: массив байт).
+async function cfVision(prompt: string, bytes: Uint8Array): Promise<string> {
+  const resp = await fetch(
+    "https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/" + CF_VISION_MODEL,
+    {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + CF_TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, image: Array.from(bytes) }),
+      signal: AbortSignal.timeout(90000),
+    },
+  );
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  const data: any = await resp.json().catch(() => null);
+  return String(data?.result?.response || data?.result?.description || "").trim();
+}
+
+async function describeImage(
+  imageBytes: Uint8Array,
+  mime: string,
+  prompt: string,
+  imageUrl?: string,
+): Promise<[string, string] | null> {
   const b64 = bytesToBase64(imageBytes);
   const attempts: Array<[string, () => Promise<string>]> = [];
+
+  // Порядок задан владельцем: Agnes (1) → Cloudflare (2) → Pollinations (3).
+  // Ниже — прочие бесплатные резервы (Gemini, Groq, свой прокси), они спят без ключей.
+
+  // 1) Agnes AI — основной провайдер распознавания (Agnes 3.0 Flash, vision).
+  if (AGNES_KEY) {
+    attempts.push([`agnes:${AGNES_VISION_MODEL}`, () =>
+      compatVision(AGNES_BASE, AGNES_KEY, AGNES_VISION_MODEL, prompt, mime, imageUrl || b64, 60000)]);
+  }
+
+  // 2) Cloudflare Workers AI — запасной провайдер распознавания.
+  if (CF_ACCOUNT && CF_TOKEN) {
+    attempts.push([`cloudflare:${CF_VISION_MODEL}`, () => cfVision(prompt, imageBytes)]);
+  }
+
+  // 3) Pollinations без ключа — третий запасной.
+  attempts.push(["pollinations:openai", () =>
+    compatVision("https://text.pollinations.ai/openai", "", "openai", prompt, mime, b64, 60000)]);
 
   if (GEMINI_API_KEY) {
     attempts.push([`gemini:${GEMINI_MODEL}`, async () => {
@@ -1513,7 +1591,7 @@ route("GET", /^\/api\/diag$/, async () => {
     out.push({ label: "cloudflare-image", ok: imgResp.ok && imgBytes > 1024, bytes: imgBytes, sample: imgTxt.slice(0, 60) });
   } catch (e) { out.push({ label: "cloudflare-image", ok: false, bytes: 0, err: (e as Error)?.message }); }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
-  return json({ agnesKeyLen: AGNES_KEY.length, agnesTextModel: AGNES_TEXT_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, probes: out });
+  return json({ agnesKeyLen: AGNES_KEY.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, probes: out });
 });
 route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functions)", status: "ok" }));
 
@@ -2470,7 +2548,7 @@ route("POST", /^\/api\/wb\/cards$/, async (ctx) => {
     photoBytes = new Uint8Array(await file.arrayBuffer());
     imageUrl = await savePhoto(photoBytes, mime);
     try {
-      const vision = await describeImage(photoBytes, mime, visionPrompt());
+      const vision = await describeImage(photoBytes, mime, visionPrompt(), imageUrl || undefined);
       if (vision) {
         visionText = vision[0];
         visionModel = vision[1];
