@@ -206,8 +206,9 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Версии в HTML подняты: `config.js?v=21`, `dashboard.js?v=20`, `automation.js?v=19` (`index.html`, `dashboard.html`, `admin.html`, `telegram-channel-setup.html`).
   - Обфускаторы `scripts/mask_key.py` и `scripts/check_config_key.js` оставлены, но больше не используются (на случай возврата ключа).
 - **01.12.2026 — Cloudflare на фронтенд НЕ выносим.**
-  - Прямой вызов `api.cloudflare.com/.../ai/...` из браузера невозможен: preflight (`OPTIONS`) отвечает `405` без CORS-заголовков, у ответа на POST нет `Access-Control-Allow-Origin`. Плюс токен привязан к IP. Поэтому CF остаётся только серверным резервом (секреты Supabase), а не ключом на сайте.
+  - Прямой вызов `api.cloudflare.com/.../ai/...` из браузера невозможен: preflight (`OPTIONS`) отвечает `405` без CORS-заголовков, у ответа на POST нет `Access-Control-Allow-Origin`. Поэтому CF остаётся только серверным резервом (секреты Supabase), а не ключом на сайте.
 - **01.12.2026 — Cloudflare-секреты GitHub → Supabase (правка токена).**
   - В секретах репозитория `CF_ACCOUNT_ID`/`CF_API_TOKEN` уже были (от 30.11), но лежал не тот токен. Перезаписаны рабочими значениями; workflow `sync-ai-secrets` синхронизировал их в Supabase (`cfAccLen=32`, `cfTokLen=53`).
-  - `cloudflare-raw` в `/api/diag` по-прежнему `401`: токен работает с домашнего ПК, но не из GitHub/Supabase → привязка к IP (`Client IP Address Filtering`). Нужно очистить IP-фильтр у токена в Cloudflare или создать новый.
+  - Сначала `cloudflare-raw` в `/api/diag` давал `401` с серверов: токен работал с домашнего ПК, но не из GitHub/Supabase → у токена была привязка к IP (`Client IP Address Filtering`). **Владелец очистил IP-фильтр** → CF заработал и из GitHub (`chat HTTP 200`), и из Supabase (`cloudflare-raw: ok:true`, ответ `OK`).
+  - Порядок в `llmComplete`: `groq` (ключ невалиден) → `gemini` (не задан) → `openrouter` (нет) → **`cloudflare` (работает)** → `huggingface` (нет) → `pollinations` → `compat`. То есть фактически текст теперь идёт через Cloudflare; при желании Pollinations можно вернуть выше CF.
   - `GROQ_API_KEY` в Supabase невалиден (`401`; ключ 35 символов на `sk_`, а у Groq — `gsk_…`); `GEMINI_API_KEY` не задан.
