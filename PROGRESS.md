@@ -285,3 +285,10 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Кабинет в браузере: вход через модалку работает, видны блоки «Генерация контента», «Генератор картинок», «Каналы и Instagram», «Маркетплейсы», «ИИ-боты»; план PRO, «1 из 100 генераций».
   - **Единственное незакрытое:** HTTPS-сертификат `ai-kontet.ru` GitHub так и **не выпустил** (`https_certificate: null`, `https_enforced: false`). Сайт работает по `http://`; «Enforce HTTPS» не включаем, пока сертификат не появится (это на стороне GitHub, не в коде).
   - Тест-аккаунты `qa-check-…@ai-content.local` созданы только для проверки — удаляются по запросу.
+- **01.12.2026 — Agnes подключён и стал основным провайдером (живая проверка прошла).**
+  - Владелец прислал API-ключ Agnes; ключ положен в секреты репозитория (`AGNES_API_KEY`, значение в логи не печаталось), залит в секреты Supabase через `sync-agnes-secret.yml` и поднят edge-деплоем.
+  - `/api/diag`: `agnesKeyLen=51`, проба `agnes` → ok; `cloudflare-raw`/`cloudflare-image`/`cloudflare-vision`/`pollinations` → ok; `deepseek`/`groq` 401, `gemini` 403 (спят без ключей — как и задумано).
+  - Боевая проверка на свежем тест-аккаунте: генерация текста вернула `model: agnes:agnes-3.0-flash` (Agnes первым), картинка сгенерирована (JPEG ~0.9 МБ). Порядок Agnes → Cloudflare → Pollinations работает.
+  - В `/api/diag` добавлены постоянные пробы `agnes-vision` (1×1 px через `compatVision`) и `agnes-image` (через `agnesImageBytes`); обе → ok (`agnes-vision` = «red», `agnes-image` ~1.2 МБ).
+  - **Ротация:** ключ был прислан в чат — владельцу рекомендовано создать новый ключ на Agnes, отозвать присланный и обновить `AGNES_API_KEY` (GitHub-секрет → `sync-agnes-secret.yml`).
+  - Проверка типов Deno 2.9.8: новых ошибок нет (те же 5 старых `Uint8Array<ArrayBufferLike>`).
