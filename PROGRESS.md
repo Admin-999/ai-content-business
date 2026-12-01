@@ -292,3 +292,11 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - В `/api/diag` добавлены постоянные пробы `agnes-vision` (1×1 px через `compatVision`) и `agnes-image` (через `agnesImageBytes`); обе → ok (`agnes-vision` = «red», `agnes-image` ~1.2 МБ).
   - **Ротация:** ключ был прислан в чат — владельцу рекомендовано создать новый ключ на Agnes, отозвать присланный и обновить `AGNES_API_KEY` (GitHub-секрет → `sync-agnes-secret.yml`).
   - Проверка типов Deno 2.9.8: новых ошибок нет (те же 5 старых `Uint8Array<ArrayBufferLike>`).
+- **01.12.2026 — HTTPS-сертификат `ai-kontet.ru`: полная диагностика. Проблема на стороне GitHub, DNS/репозиторий в порядке. Решено ждать до 24 ч, домен не трогать.**
+  - Фон. поллинг (30 попыток × 3 мин ≈ 90 мин): `https_certificate` всё это время **null** — GitHub даже не начал выпуск (это не «лимит Let's Encrypt»).
+  - **DNS (проверено двумя резолверами — Google и Cloudflare DoH), всё корректно:** apex `ai-kontet.ru` → 4 A-записи GitHub Pages (185.199.108–111.153); `www` → CNAME `admin-999.github.io.`; AAAA нет; wildcard нет; CAA нет (по цепочке к `github.io` — `issue "letsencrypt.org"`, т.е. **не блокирует**); NS = `ns1/ns2.reg.ru`; DNSSEC/DS нет; MX нет (почты на домене нет).
+  - **Репозиторий, тоже в порядке:** `frontend/CNAME` = `ai-kontet.ru` (совпадает с настройкой Pages); Pages `cname = ai-kontet.ru`, `build_type = workflow`, `source = main:/`, `https_enforced = false`; workflow `deploy-frontend.yml` (configure-pages/upload-pages-artifact/deploy-pages) отрабатывает успешно, `CNAME` попадает в артефакт.
+  - HTTP-01 доступен: `http://ai-kontet.ru/` → 200, `/.well-known/acme-challenge/...` → 404 без редиректа (порт 80 открыт, отдаёт Pages).
+  - Свежий деплой фронтенда (workflow_dispatch) как «толчок» не помог — `https_certificate` остался `null`.
+  - **Решение:** НЕ трогать привязку домена (каждое `PUT /pages` сбрасывает таймер выпуска, повторные выпуски упираются в лимит Let's Encrypt). Ждать до 24 ч. Когда сертификат появится — включить `https_enforced: true` и проверить `https://ai-kontet.ru`.
+  - Альтернативный путь (если GitHub так и не выпустит): поставить домен за Cloudflare (уже есть аккаунт) — валидный сертификат за минуты, требует смены NS в Reg.ru. MX нет, так что смена безопасна.
