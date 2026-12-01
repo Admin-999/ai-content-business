@@ -308,3 +308,11 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Живой тест: один и тот же пост дважды → разные заходы («А когда вы последний раз…» vs «Знаете, в какой точке…»); рюкзак — тёплый/живой стиль, наушники — экспертный/деловой. Модель `agnes:agnes-3.0-flash`.
   - Проверка типов Deno: новых ошибок нет (те же 5 старых `Uint8Array<ArrayBufferLike>`).
   - Тест-аккаунты `qa-style-…@ai-content.local` созданы только для проверки — удаляются по запросу.
+- **01.12.2026 — до 3 ключей Agnes с ротацией: key1 → key2 → key3 → Cloudflare → Pollinations.**
+  - Конфиг: `readAgnesKeys()` собирает `AGNES_API_KEY`, `AGNES_API_KEY_2`, `AGNES_API_KEY_3` (и/или список `AGNES_API_KEYS` через запятую), убирает пустые и дубликаты. `AGNES_KEYS` — порядок обхода, `AGNES_KEY` = первый (для диагностики/совместимости).
+  - Ротация во всех трёх функциях Agnes: **текст** (`llmComplete` — по одному attempt на ключ), **картинки** (`generateImageBytes`/`agnesImageBytes` — цикл по ключам), **распознавание фото** (`describeImage`/`compatVision` — по одному attempt на ключ). При сбое ключа (429/402/401/сеть) запрос идёт к следующему, а после всех ключей — на Cloudflare, затем Pollinations.
+  - `/api/diag`: добавлено поле `agnesKeyCount`; текстовая проба теперь по каждому ключу (`agnes-1`, `agnes-2`, `agnes-3` или `agnes` при одном ключе).
+  - Workflow `sync-agnes-secret.yml` переименован в «Sync AGNES keys…»: кладёт `AGNES_API_KEY_2`/`AGNES_API_KEY_3` из секретов репозитория, если они заданы (пустые можно не добавлять). Повторный POST в Supabase Management API — upsert (проверено, HTTP 201).
+  - Проверено: при одном ключе `agnesKeyCount=1`, пробы `agnes`/`agnes-vision`/`agnes-image` → ok.
+  - **Важно:** отдельные лимиты будут только если ключи из **разных аккаунтов** Agnes — ключи одного аккаунта делят общую квоту.
+  - Проверка типов Deno: новых ошибок нет (те же 5 старых).
