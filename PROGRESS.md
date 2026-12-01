@@ -321,3 +321,11 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Живая проверка `/api/diag`: `agnesKeyCount = 3`; пробы `agnes-1`, `agnes-2`, `agnes-3` → все ok. `agnes-vision`/`agnes-image`/`cloudflare-raw`/`pollinations` → ok.
   - Цепочка теперь: ключ №1 → №2 → №3 → Cloudflare → Pollinations (для текста, картинок и распознавания фото).
   - Оба новых ключа были присланы в чат — рекомендована ротация (создать новые на Agnes, отозвать присланные, обновить секреты репозитория).
+- **01.12.2026 — исправлена картинка у постов (шла через Pollinations и не по теме).**
+  - Причина №1 (главная): в кабинете (`dashboard.js`) картинка **всегда** рисовалась клиентским Pollinations (`imgs.primary`), а серверная (Agnes/Cloudflare) шла лишь как резерв. Из-за этого хорошая картинка с Agnes не показывалась. Теперь основная — **серверная (Agnes), Pollinations — только резерв**.
+  - Причина №2: промпт картинки строился только из короткой темы. Теперь `imagePrompt(topic, contentType, text)` добавляет к теме первое предложение текста поста — картинка привязана к смыслу поста. Серверная генерация `/api/generate` передаёт текст.
+  - Проверено: `POST /api/generate` → текст `agnes-1:agnes-3.0-flash`, `image_url` с сервера (1.67 МБ, скачивается 200). Прямой тест Agnes `/images/generations` (в т.ч. точная форма запроса сервера с `size:"1K"`, `ratio`, `extra_body`) → 200 + URL.
+  - Бэкенд-деплой и фронтенд-деплой зелёные; на `dashboard.html` версия `dashboard.js?v=23`, исправленная строка присутствует.
+  - Прим.: `deploy-frontend.yml` и `deploy-edge-api.yml`, запущенные одновременно, конфликтуют по артефакту Pages (0 artifacts) — фронтенд-деплой надо перезапускать отдельно.
+  - Проверка типов Deno: новых ошибок нет (те же 5 старых).
+  - Тест-аккаунты `qa-postimg-…@ai-content.local`, `qa-imgcheck-…@ai-content.local` — удаляются по запросу.
