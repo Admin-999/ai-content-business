@@ -705,6 +705,58 @@ async function agnesImageBytes(key: string, prompt: string, width: number, heigh
   return null;
 }
 
+// --- Низкоуровневые генераторы картинок (возвращают байты) -------------------
+// Cloudflare Workers AI (FLUX) — бесплатный дневной лимит, обычно без знака.
+async function cfImageBytes(prompt: string): Promise<Uint8Array | null> {
+  if (!(CF_ACCOUNT && CF_TOKEN)) return null;
+  const resp = await fetch(
+    "https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/@cf/black-forest-labs/flux-1-schnell",
+    {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + CF_TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: prompt, steps: 4 }),
+      signal: AbortSignal.timeout(90000),
+    },
+  );
+  if (!resp.ok) return null;
+  const data: any = await resp.json().catch(() => null);
+  const b64 = data && data.result && data.result.image;
+  if (!b64) return null;
+  const bytes = b64urlDecode(b64);
+  return bytes.length > 1024 ? bytes : null;
+}
+
+// Pollinations: с ключом IMAGE_API_KEY — без водяного знака, иначе без ключа.
+async function pollinationsImageBytes(prompt: string, width: number, height: number): Promise<Uint8Array | null> {
+  const seed = Math.floor(Math.random() * 1000000000);
+  const q = "?width=" + width + "&height=" + height + "&seed=" + seed;
+  const encoded = encodeURIComponent(prompt);
+  const urls: string[] = [];
+  // С ключом Pollen картинка без водяного знака и с более высоким лимитом.
+  if (IMAGE_KEY) {
+    urls.push("https://gen.pollinations.ai/image/" + encoded + q + "&nologo=true&model=z-image-turbo&key=" + encodeURIComponent(IMAGE_KEY));
+  }
+  // Бесплатный вариант: без nologo, с ним сервер отвечает 402.
+  urls.push("https://image.pollinations.ai/prompt/" + encoded + q);
+  for (const url of urls) {
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(90000) });
+      if (!resp.ok) continue;
+      const bytes = new Uint8Array(await resp.arrayBuffer());
+      if (bytes.length >= 1024) return bytes;
+    } catch {
+      // пробуем следующий источник
+    }
+  }
+  return null;
+}
+
+// Складывает байты в хранилище и возвращает публичный URL (или null).
+async function saveImageUrl(bytes: Uint8Array | null): Promise<string | null> {
+  if (bytes && bytes.length > 1024) return await savePhoto(bytes, "image/jpeg");
+  return null;
+}
+
 async function generateImageBytes(
   prompt: string,
   width = 1024,
@@ -724,57 +776,24 @@ async function generateImageBytes(
     }
   }
 
-  // 1) Cloudflare Workers AI (FLUX) — бесплатный дневной лимит, обычно без
-  // водяного знака. Включается автоматически, если заданы CF_ACCOUNT_ID/CF_API_TOKEN.
-  if (CF_ACCOUNT && CF_TOKEN) {
-    try {
-      const resp = await fetch(
-        "https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/@cf/black-forest-labs/flux-1-schnell",
-        {
-          method: "POST",
-          headers: { "Authorization": "Bearer " + CF_TOKEN, "Content-Type": "application/json" },
-          body: JSON.stringify({ prompt: prompt, steps: 4 }),
-          signal: AbortSignal.timeout(90000),
-        },
-      );
-      if (resp.ok) {
-        const data: any = await resp.json();
-        const b64 = data && data.result && data.result.image;
-        if (b64) {
-          const bytes = b64urlDecode(b64);
-          if (bytes.length > 1024) {
-            const stored = await savePhoto(bytes, "image/jpeg");
-            return { bytes, mime: "image/jpeg", url: stored };
-          }
-        }
-      }
-    } catch {
-      // CF недоступен — пробуем Pollinations ниже
+  // 1) Cloudflare Workers AI (FLUX).
+  try {
+    const bytes = await cfImageBytes(prompt);
+    if (bytes && bytes.length > 1024) {
+      return { bytes, mime: "image/jpeg", url: await savePhoto(bytes, "image/jpeg") };
     }
+  } catch {
+    // CF недоступен — пробуем Pollinations ниже
   }
 
-  // 2) Pollinations: с ключом IMAGE_API_KEY — без водяного знака, иначе без ключа.
-  const seed = Math.floor(Math.random() * 1000000000);
-  const q = "?width=" + width + "&height=" + height + "&seed=" + seed;
-  const encoded = encodeURIComponent(prompt);
-  const urls: string[] = [];
-  // С ключом Pollen картинка без водяного знака и с более высоким лимитом.
-  if (IMAGE_KEY) {
-    urls.push("https://gen.pollinations.ai/image/" + encoded + q + "&nologo=true&model=z-image-turbo&key=" + encodeURIComponent(IMAGE_KEY));
-  }
-  // Бесплатный вариант: без nologo, с ним сервер отвечает 402.
-  urls.push("https://image.pollinations.ai/prompt/" + encoded + q);
-  for (const url of urls) {
-    try {
-      const resp = await fetch(url, { signal: AbortSignal.timeout(90000) });
-      if (!resp.ok) continue;
-      const bytes = new Uint8Array(await resp.arrayBuffer());
-      if (bytes.length < 1024) continue;
-      const stored = await savePhoto(bytes, "image/jpeg");
-      return { bytes, mime: "image/jpeg", url: stored };
-    } catch {
-      // пробуем следующий источник
+  // 2) Pollinations.
+  try {
+    const bytes = await pollinationsImageBytes(prompt, width, height);
+    if (bytes && bytes.length > 1024) {
+      return { bytes, mime: "image/jpeg", url: await savePhoto(bytes, "image/jpeg") };
     }
+  } catch {
+    // ничего не осталось
   }
   return null;
 }
@@ -782,6 +801,94 @@ async function generateImageBytes(
 async function generateImage(prompt: string, width = 1024, height = 1024): Promise<string | null> {
   const res = await generateImageBytes(prompt, width, height);
   return res ? res.url : null;
+}
+
+// --- Парная генерация: текст + картинка ОДНИМ провайдером -------------------
+// И текст, и картинку создаёт один и тот же провайдер (один ключ Agnes), затем
+// при неудаче — следующий ключ, затем Cloudflare и Pollinations. Так модели не
+// смешиваются, а картинка строится по смыслу только что написанного текста.
+// Если ни одна пара не дала картинку, но текст получился — возвращаем текст без
+// картинки (кабинет покажет клиентский резерв). Возвращает { text, model, imageUrl }.
+async function generateTextAndImage(
+  topic: string,
+  contentType: string,
+  tone: string,
+  language: string,
+): Promise<{ text: string; model: string; imageUrl: string | null }> {
+  const variant = Math.floor(Math.random() * 1000);
+  const textPrompt = buildPrompt(topic, contentType, tone, language, variant);
+  const errors: string[] = [];
+
+  type Pair = {
+    label: string;
+    text: () => Promise<string>;
+    image: (text: string) => Promise<string | null>;
+  };
+  const pairs: Pair[] = [];
+
+  // 1) Agnes — по ключам; текст и картинка строго одним ключом.
+  AGNES_KEYS.forEach((key, i) => {
+    const label = "agnes" + (AGNES_KEYS.length > 1 ? "-" + (i + 1) : "") + ":" + AGNES_TEXT_MODEL;
+    pairs.push({
+      label,
+      text: () => compatChat(AGNES_BASE, key, AGNES_TEXT_MODEL, textPrompt, 0.8, 4096, 40000),
+      image: async (t) => saveImageUrl(await agnesImageBytes(key, imagePrompt(topic, contentType, t), 1024, 1024)),
+    });
+  });
+
+  // 2) Cloudflare — текст и картинка (FLUX) с одного аккаунта.
+  if (CF_ACCOUNT && CF_TOKEN) {
+    pairs.push({
+      label: "cloudflare:" + CF_MODEL,
+      text: () => compatChat("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1", CF_TOKEN, CF_MODEL, textPrompt, 0.8, 2048, 30000),
+      image: async (t) => saveImageUrl(await cfImageBytes(imagePrompt(topic, contentType, t))),
+    });
+  }
+
+  // 3) Pollinations — текст и картинка без ключа, последний рубеж.
+  pairs.push({
+    label: "pollinations:openai",
+    text: () => compatChat("https://text.pollinations.ai/openai", "", "openai", textPrompt, 0.8, 2048, 40000),
+    image: async (t) => saveImageUrl(await pollinationsImageBytes(imagePrompt(topic, contentType, t), 1024, 1024)),
+  });
+
+  let firstText = "";
+  let firstModel = "";
+  for (const p of pairs) {
+    let text = "";
+    try {
+      text = await p.text();
+    } catch (e) {
+      errors.push(p.label + ": " + (e instanceof Error ? e.message : String(e)));
+      continue;
+    }
+    if (!text) {
+      errors.push(p.label + ": пустой текст");
+      continue;
+    }
+    if (!firstText) { firstText = text; firstModel = p.label; }
+    let url: string | null = null;
+    try {
+      url = await p.image(text);
+    } catch {
+      url = null;
+    }
+    if (url) return { text, model: p.label, imageUrl: url };
+    errors.push(p.label + ": не удалось создать картинку");
+  }
+
+  // Текст получился, а картинку ни один провайдер не дал — отдаём текст.
+  if (firstText) return { text: firstText, model: firstModel, imageUrl: null };
+
+  // Последний рубеж по тексту: прочие бесплатные резервы (DeepSeek/Groq/Gemini/…).
+  try {
+    const [t, m] = await llmComplete(textPrompt);
+    if (t) return { text: t, model: m, imageUrl: null };
+  } catch (e) {
+    errors.push("резервы: " + (e instanceof Error ? e.message : String(e)));
+  }
+
+  throw new Error("Все бесплатные AI-провайдеры недоступны (" + errors.join("; ") + ")");
 }
 
 // --- Supabase Storage (media) -------------------------------------------------------
@@ -1851,14 +1958,15 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
     return fail(429, `Слишком часто: подождите ${waitSec} сек. и попробуйте снова.`);
   }
 
-  let text: string, model: string;
+  let text: string, model: string, imageUrl: string | null;
   try {
-    [text, model] = await generateContent(topic, contentType, tone, language);
+    const gen = await generateTextAndImage(topic, contentType, tone, language);
+    text = gen.text;
+    model = gen.model;
+    imageUrl = gen.imageUrl;
   } catch (e) {
     return fail(502, `Сервис генерации временно недоступен, попробуйте ещё раз через минуту. (${e})`);
   }
-
-  const imageUrl = await generateImage(imagePrompt(topic, contentType, text));
 
   const gid = uuid();
   await sql`INSERT INTO generations (id, user_id, topic, content_type, tone, language, result, model, image_url, created_at)
