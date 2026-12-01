@@ -199,3 +199,15 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Секрет `GROQ_API_KEY` в Supabase обновлён этим ключом через workflow `sync-groq-secret.yml` (HTTP 201). Когда будет рабочий ключ - `gh secret set GROQ_API_KEY` + запуск того же workflow.
   - Причина расхождения: секреты функции и секреты репозитория - разные места. `GROQ_API_KEY` был только в GitHub, поэтому функция его не видела.
   - TODO: удалить временный маршрут `/api/diag` (сейчас он публичный) после подключения рабочего провайдера.
+
+- **01.12.2026 — ключ Pollinations удалён с сайта.**
+  - Из `frontend/js/config.js` убраны обфусцированный блок `_v` и сборщик `POLLINATIONS.KEY`; из `dashboard.js`/`automation.js` — ветки генерации «по ключу». Остались только бесплатные эндпоинты **без ключа**: текст `text.pollinations.ai` (`POLLINATIONS.CLASSIC`) и картинка `image.pollinations.ai/prompt/` (`IMAGE_FALLBACK`, с водяным знаком pollinations.ai).
+  - Причина: ключ всё равно был виден в DevTools → Network и защитой не являлся, поэтому смысла держать его в коде нет.
+  - Версии в HTML подняты: `config.js?v=21`, `dashboard.js?v=20`, `automation.js?v=19` (`index.html`, `dashboard.html`, `admin.html`, `telegram-channel-setup.html`).
+  - Обфускаторы `scripts/mask_key.py` и `scripts/check_config_key.js` оставлены, но больше не используются (на случай возврата ключа).
+- **01.12.2026 — Cloudflare на фронтенд НЕ выносим.**
+  - Прямой вызов `api.cloudflare.com/.../ai/...` из браузера невозможен: preflight (`OPTIONS`) отвечает `405` без CORS-заголовков, у ответа на POST нет `Access-Control-Allow-Origin`. Плюс токен привязан к IP. Поэтому CF остаётся только серверным резервом (секреты Supabase), а не ключом на сайте.
+- **01.12.2026 — Cloudflare-секреты GitHub → Supabase (правка токена).**
+  - В секретах репозитория `CF_ACCOUNT_ID`/`CF_API_TOKEN` уже были (от 30.11), но лежал не тот токен. Перезаписаны рабочими значениями; workflow `sync-ai-secrets` синхронизировал их в Supabase (`cfAccLen=32`, `cfTokLen=53`).
+  - `cloudflare-raw` в `/api/diag` по-прежнему `401`: токен работает с домашнего ПК, но не из GitHub/Supabase → привязка к IP (`Client IP Address Filtering`). Нужно очистить IP-фильтр у токена в Cloudflare или создать новый.
+  - `GROQ_API_KEY` в Supabase невалиден (`401`; ключ 35 символов на `sk_`, а у Groq — `gsk_…`); `GEMINI_API_KEY` не задан.

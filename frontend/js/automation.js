@@ -39,9 +39,9 @@ async function apiForm(path, formData, timeoutMs = 120000) {
   return data;
 }
 
-// Рисует картинку товара прямо в браузере (ключевой Pollinations — без водяного
-// знака) и возвращает её как File для загрузки на сервер. Так надёжнее: серверный
-// генератор картинок бесплатного тарифа зависает и упирается в лимит времени.
+// Рисует картинку товара прямо в браузере (бесплатный Pollinations без ключа,
+// с водяным знаком) и возвращает её как File для загрузки на сервер. Так
+// надёжнее: серверный генератор бесплатного тарифа зависает и упирается в лимит.
 async function pollinationsPhotoFile(name) {
   const urls = [];
   const imgs = (typeof buildImageUrls === "function") ? buildImageUrls(name, "product") : null;
@@ -113,16 +113,11 @@ function parseCardJson(text) {
   try { return JSON.parse(s.slice(start, end + 1)); } catch (e) { return null; }
 }
 
-// Пишет карточку товара прямо в браузере через Pollinations. Пробует модели по
-// очереди. Возвращает объект карточки либо null, если ничего не вышло.
+// Пишет карточку товара прямо в браузере через бесплатный Pollinations без ключа.
+// Возвращает объект карточки либо null, если ничего не вышло.
 async function browserCardText(name, price, platform, visionText) {
   const prompt = cardPromptBrowser(name, price, platform, visionText);
   const attempts = [];
-  if (POLLI.BASE && POLLI.KEY && POLLI.MODELS && POLLI.MODELS.length) {
-    for (const m of POLLI.MODELS) {
-      attempts.push({ url: POLLI.BASE + "/chat/completions", headers: { "Authorization": "Bearer " + POLLI.KEY }, model: m });
-    }
-  }
   if (POLLI.CLASSIC) attempts.push({ url: POLLI.CLASSIC, headers: {}, model: "openai" });
   for (const a of attempts) {
     try {

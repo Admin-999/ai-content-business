@@ -142,12 +142,12 @@ async function loadHistory() {
   }
 }
 
-// --- Генерация без сервера (прямо в браузере через Pollinations) ----------
+// --- Генерация без сервера (прямо в браузере) -----------------------------
 // Если backend недоступен или вернул ошибку, текст и картинка создаются прямо
-// в браузере через Pollinations. Сначала пробуем бесплатные модели с ключом
-// (список в config.js), затем — резервную бесплатную модель без ключа. Так
-// генерация работает даже когда API-сервер выключен. Лимиты тарифа в этом
-// режиме не считаются, результат сохраняется в истории браузера.
+// в браузере через бесплатные эндпоинты Pollinations БЕЗ ключа (см. config.js).
+// Ключ Pollinations больше не используется. Так генерация работает даже когда
+// API-сервер выключен. Лимиты тарифа в этом режиме не считаются, результат
+// сохраняется в истории браузера.
 const POLLI = (window.APP_CONFIG && window.APP_CONFIG.POLLINATIONS) || {};
 
 const GEN_TASKS = {
@@ -170,9 +170,8 @@ function buildPrompt(topic, contentType, tone, language) {
   );
 }
 
-// Готовит адреса картинки по теме.
-// primary — через ключ (качественная модель, без водяного знака);
-// fallback — без ключа (работает всегда, но с водяным знаком pollinations.ai).
+// Готовит адрес картинки по теме — бесплатный эндпоинт Pollinations без ключа
+// (с водяным знаком pollinations.ai). Ключ Pollinations больше не используется.
 function buildImageUrls(topic, contentType) {
   const style = contentType === "product"
     ? "professional product photo on a clean bright background, studio lighting, high detail, centered"
@@ -180,11 +179,8 @@ function buildImageUrls(topic, contentType) {
   const prompt = encodeURIComponent(topic + ". " + style + ", no text, no letters, no watermark");
   const seed = Math.floor(Math.random() * 1000000000);
   const q = "?width=1024&height=1024&seed=" + seed;
-  const keyed = (POLLI.IMAGE_KEYED && POLLI.KEY)
-    ? POLLI.IMAGE_KEYED + prompt + q + "&nologo=true&model=" + (POLLI.IMAGE_MODEL || "flux") + "&key=" + encodeURIComponent(POLLI.KEY)
-    : null;
   const fallback = POLLI.IMAGE_FALLBACK ? POLLI.IMAGE_FALLBACK + prompt + q : null;
-  return { primary: keyed || fallback, fallback: keyed ? fallback : null };
+  return { primary: fallback, fallback: null };
 }
 
 // Один запрос к OpenAI-совместимому эндпоинту. Бросает исключение при ошибке.
@@ -217,11 +213,6 @@ async function llmRequest(url, headers, model, prompt, maxTokens) {
 async function generateOffline(topic, contentType, tone, language) {
   const prompt = buildPrompt(topic, contentType, tone, language);
   const attempts = [];
-  if (POLLI.BASE && POLLI.KEY && POLLI.MODELS && POLLI.MODELS.length) {
-    for (const m of POLLI.MODELS) {
-      attempts.push({ url: POLLI.BASE + "/chat/completions", headers: { "Authorization": "Bearer " + POLLI.KEY }, model: m, label: m });
-    }
-  }
   if (POLLI.CLASSIC) {
     attempts.push({ url: POLLI.CLASSIC, headers: {}, model: "openai", label: "free:openai-fast" });
   }
