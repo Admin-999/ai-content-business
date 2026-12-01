@@ -492,16 +492,24 @@ async function compatVision(
 }
 
 // Распознавание изображения на Cloudflare Workers AI (родной формат: массив байт).
+// Модель требует однократного принятия лицензии (Meta Llama 3.2 Community License):
+// Cloudflare принимает его запросом с prompt "agree" — делаем это автоматически.
 async function cfVision(prompt: string, bytes: Uint8Array): Promise<string> {
-  const resp = await fetch(
-    "https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/" + CF_VISION_MODEL,
-    {
-      method: "POST",
-      headers: { "Authorization": "Bearer " + CF_TOKEN, "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, image: Array.from(bytes) }),
-      signal: AbortSignal.timeout(90000),
-    },
-  );
+  const url = "https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/" + CF_VISION_MODEL;
+  const headers = { "Authorization": "Bearer " + CF_TOKEN, "Content-Type": "application/json" };
+  const call = (body: Record<string, unknown>) =>
+    fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(90000) });
+  const image = Array.from(bytes);
+  let resp = await call({ prompt, image });
+  if (!resp.ok) {
+    const errText = await resp.text();
+    if (/Model Agreement/i.test(errText)) {
+      try { await call({ prompt: "agree" }); } catch { /* игнорируем — ниже повтор запроса */ }
+      resp = await call({ prompt, image });
+    } else {
+      throw new Error("HTTP " + resp.status);
+    }
+  }
   if (!resp.ok) throw new Error("HTTP " + resp.status);
   const data: any = await resp.json().catch(() => null);
   return String(data?.result?.response || data?.result?.description || "").trim();
@@ -1591,16 +1599,10 @@ route("GET", /^\/api\/diag$/, async () => {
     out.push({ label: "cloudflare-image", ok: imgResp.ok && imgBytes > 1024, bytes: imgBytes, sample: imgTxt.slice(0, 60) });
   } catch (e) { out.push({ label: "cloudflare-image", ok: false, bytes: 0, err: (e as Error)?.message }); }
   try {
-    // Проверка запасного распознавания: 1×1 пиксель через vision-модели Cloudflare.
+    // Проверка запасного распознавания ровно тем же кодом, что и в бою: cfVision.
     const onePx = b64urlDecode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
-    const candidates = [...new Set([CF_VISION_MODEL, "@cf/llava-hf/llava-1.5-7b-hf", "@cf/unum/uform-gen2-qwen-500m"])];
-    for (const vm of candidates) {
-      try {
-        const vResp = await fetch("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/" + vm, { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + CF_TOKEN }, body: JSON.stringify({ prompt: "What color is this image? Answer in one word.", image: Array.from(onePx) }), signal: AbortSignal.timeout(60000) });
-        const vTxt = await vResp.text();
-        out.push({ label: "cf-vision:" + vm, ok: vResp.ok, ms: 0, sample: vTxt.slice(0, 200) });
-      } catch (e) { out.push({ label: "cf-vision:" + vm, ok: false, ms: 0, err: (e as Error)?.message }); }
-    }
+    const vText = await cfVision("What color is this image? Answer in one word.", onePx);
+    out.push({ label: "cloudflare-vision", ok: !!vText, ms: 0, sample: vText.slice(0, 120) });
   } catch (e) { out.push({ label: "cloudflare-vision", ok: false, ms: 0, err: (e as Error)?.message }); }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
   return json({ agnesKeyLen: AGNES_KEY.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, probes: out });
