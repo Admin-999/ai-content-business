@@ -144,7 +144,7 @@ function renderUsers(items, append) {
       "</td>" +
       '<td class="py-3 pr-3">' + planBadge(u.plan) + "</td>" +
       '<td class="py-3 pr-3 text-slate-300">' + esc(fmtDate(u.plan_expires_at)) + "</td>" +
-      '<td class="py-3 pr-3 text-slate-300">' + esc(u.used_today) + " / " + esc(limit) + "</td>" +
+      '<td class="py-3 pr-3 text-slate-300">' + esc(u.used_week) + " / " + esc(limit) + "</td>" +
       '<td class="py-3 pr-3 text-slate-400">' + esc(fmtDate(u.created_at)) + "</td>" +
       '<td class="py-3 pl-3 text-right whitespace-nowrap">' +
         '<button data-act="grant" data-id="' + esc(u.id) + '" data-email="' + esc(u.email) + '" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500">Выдать</button> ' +

@@ -129,6 +129,13 @@ function dayStartUtc(): Date {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 }
 
+// Начало текущей недели (понедельник, 00:00 UTC) — период обновления лимитов тарифов.
+function weekStartUtc(): Date {
+  const d = new Date();
+  const dow = (d.getUTCDay() + 6) % 7; // 0 = понедельник
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - dow));
+}
+
 function toHex(bytes: Uint8Array): string {
   let s = "";
   for (const b of bytes) s += b.toString(16).padStart(2, "0");
@@ -231,14 +238,14 @@ async function currentUser(req: Request): Promise<UserRow | null> {
   return await ensureActivePlan(rows[0]);
 }
 
-async function usedToday(userId: string): Promise<number> {
+async function usedThisWeek(userId: string): Promise<number> {
   const rows = await sql<{ n: number }[]>`
     SELECT COUNT(*)::int AS n FROM generations
-    WHERE user_id = ${userId} AND created_at >= ${dayStartUtc()}`;
+    WHERE user_id = ${userId} AND created_at >= ${weekStartUtc()}`;
   return rows.length ? Number(rows[0].n) : 0;
 }
 
-function dailyLimit(plan: string): number {
+function weeklyLimit(plan: string): number {
   return LIMITS[plan] ?? LIMITS.free;
 }
 
@@ -1435,7 +1442,7 @@ route("POST", /^\/api\/auth\/register$/, async (ctx) => {
     token: await createToken(uid),
     email,
     plan: "free",
-    message: "Аккаунт создан. Доступно 5 бесплатных генераций в день.",
+    message: "Аккаунт создан. Доступно 5 бесплатных генераций в неделю.",
   });
 });
 
@@ -1503,14 +1510,14 @@ route("PATCH", /^\/api\/auth\/profile$/, async (ctx) => {
 route("GET", /^\/api\/usage$/, async (ctx) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
-  const used = await usedToday(user.id);
-  const limit = dailyLimit(user.plan);
+  const used = await usedThisWeek(user.id);
+  const limit = weeklyLimit(user.plan);
   const totalRows = await sql<{ n: number }[]>`
     SELECT COUNT(*)::int AS n FROM generations WHERE user_id = ${user.id}`;
   return json({
     plan: user.plan,
     plan_expires_at: iso(user.plan_expires_at),
-    used_today: used,
+    used_week: used,
     limit,
     remaining: Math.max(limit - used, 0),
     total_generated: totalRows.length ? Number(totalRows[0].n) : 0,
@@ -1555,11 +1562,11 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
     return fail(422, "Неизвестный тип контента. Доступно: post, article, product.");
   }
 
-  const limit = dailyLimit(user.plan);
-  let used = await usedToday(user.id);
+  const limit = weeklyLimit(user.plan);
+  let used = await usedThisWeek(user.id);
   if (used >= limit) {
     return fail(429,
-      `Достигнут дневной лимит: ${used} из ${limit} генераций. Лимит обновится в 00:00 UTC` +
+      `Достигнут недельный лимит: ${used} из ${limit} генераций. Лимит обновится в понедельник 00:00 UTC` +
       (user.plan === "free" ? " — или оформите тариф PRO или PRO+." : "."));
   }
 
@@ -1581,7 +1588,7 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
     content: text,
     model,
     image_url: imageUrl,
-    used_today: used,
+    used_week: used,
     limit,
     remaining: Math.max(limit - used, 0),
   });
@@ -1607,10 +1614,10 @@ route("POST", /^\/api\/subscribe$/, async (ctx) => {
     status: "active",
     plan,
     price_rub: price,
-    daily_limit: limit,
+    weekly_limit: limit,
     expires_at: iso(expires),
     payment_ref: paymentRef,
-    message: `Тариф ${title} активирован (тестовый режим, деньги не списаны). Лимит: ${limit} генераций в день.`,
+    message: `Тариф ${title} активирован (тестовый режим, деньги не списаны). Лимит: ${limit} генераций в неделю.`,
   });
 });
 
@@ -1699,14 +1706,14 @@ route("GET", /^\/api\/admin\/users$/, async (ctx) => {
   if (!Number.isFinite(offset) || offset < 0) offset = 0;
 
   const like = `%${q.toLowerCase()}%`;
-  const start = dayStartUtc();
+  const start = weekStartUtc();
   const rows = await sql<{
     id: string; email: string; name: string | null; plan: string;
     plan_expires_at: Date | null; created_at: Date | null;
-    used_today: number; total_generated: number;
+    used_week: number; total_generated: number;
   }[]>`
     SELECT u.id, u.email, u.name, u.plan, u.plan_expires_at, u.created_at,
-           (SELECT COUNT(*) FROM generations g WHERE g.user_id = u.id AND g.created_at >= ${start})::int AS used_today,
+           (SELECT COUNT(*) FROM generations g WHERE g.user_id = u.id AND g.created_at >= ${start})::int AS used_week,
            (SELECT COUNT(*) FROM generations g WHERE g.user_id = u.id)::int AS total_generated
     FROM users u
     WHERE (${q} = '' OR lower(u.email) LIKE ${like} OR lower(COALESCE(u.name, '')) LIKE ${like} OR u.id = ${q})
@@ -1730,7 +1737,7 @@ route("GET", /^\/api\/admin\/users$/, async (ctx) => {
       plan: r.plan,
       plan_expires_at: iso(r.plan_expires_at),
       created_at: iso(r.created_at),
-      used_today: Number(r.used_today),
+      used_week: Number(r.used_week),
       total_generated: Number(r.total_generated),
     })),
   });
@@ -1761,8 +1768,8 @@ route("GET", /^\/api\/admin\/users\/([^/]+)$/, async (ctx, m) => {
     plan: u.plan,
     plan_expires_at: iso(u.plan_expires_at),
     created_at: iso(u.created_at),
-    used_today: await usedToday(uid),
-    daily_limit: dailyLimit(u.plan),
+    used_week: await usedThisWeek(uid),
+    weekly_limit: weeklyLimit(u.plan),
     subscriptions: subs.map((s) => ({
       plan: s.plan, status: s.status, payment_ref: s.payment_ref,
       started_at: iso(s.started_at), expires_at: iso(s.expires_at),
@@ -1807,7 +1814,7 @@ route("POST", /^\/api\/admin\/users\/([^/]+)\/grant$/, async (ctx, m) => {
     email,
     plan,
     plan_expires_at: iso(expires),
-    daily_limit: plan === "pro" ? LIMITS.pro : LIMITS.pro_plus,
+    weekly_limit: plan === "pro" ? LIMITS.pro : LIMITS.pro_plus,
     payment_ref: paymentRef,
     message: `Выдан тариф ${title} на ${days} дн. (подарок администратора).`,
   });
@@ -2123,16 +2130,16 @@ route("POST", /^\/api\/channels\/([^/]+)\/publish$/, async (ctx, m) => {
   if (!rows.length) return fail(404, "Канал не найден.");
   const ch = rows[0];
 
-  const limit = dailyLimit(user.plan);
-  const used = await usedToday(user.id);
+  const limit = weeklyLimit(user.plan);
+  const used = await usedThisWeek(user.id);
   if (used >= limit) {
-    return fail(429, `Дневной лимит генераций исчерпан (${used} из ${limit}). Обновите тариф или попробуйте завтра.`);
+    return fail(429, `Недельный лимит генераций исчерпан (${used} из ${limit}). Обновите тариф или попробуйте на следующей неделе.`);
   }
 
   const res = await publishChannelOnce(ch, now());
   await logPost(cid, user.id, res.text, res.status, res.error);
   if (res.status !== "sent") return fail(502, res.error || "Не удалось опубликовать пост.");
-  const usedAfter = await usedToday(user.id);
+  const usedAfter = await usedThisWeek(user.id);
   return json({ status: "sent", text: res.text, remaining: Math.max(0, limit - usedAfter) });
 });
 
@@ -2153,7 +2160,7 @@ route("POST", /^\/api\/cron\/autopost$/, async (ctx) => {
   for (const r of rows) {
     const last = r.last_post_at ? new Date(r.last_post_at) : null;
     if (last && (ts.getTime() - last.getTime()) / 1000 < r.interval_hours * 3600 - 600) { skipped++; continue; }
-    if (await usedToday(r.user_id) >= dailyLimit(r.plan)) { skipped++; continue; }
+    if (await usedThisWeek(r.user_id) >= weeklyLimit(r.plan)) { skipped++; continue; }
     if ((r.platform || "telegram") === "telegram" && !TELEGRAM_BOT_TOKEN) { skipped++; continue; }
     const res = await publishChannelOnce(r, ts);
     await logPost(r.id, r.user_id, res.text, res.status, res.error);
@@ -2288,10 +2295,10 @@ route("POST", /^\/api\/wb\/cards$/, async (ctx) => {
     if (!PHOTO_MIME[mime]) return fail(422, "Поддерживаются фото: JPEG, PNG, WebP.");
   }
 
-  const limit = dailyLimit(user.plan);
-  let used = await usedToday(user.id);
+  const limit = weeklyLimit(user.plan);
+  let used = await usedThisWeek(user.id);
   if (used >= limit) {
-    return fail(429, `Достигнут дневной лимит: ${used} из ${limit} генераций. Лимит обновится в 00:00 UTC.`);
+    return fail(429, `Достигнут недельный лимит: ${used} из ${limit} генераций. Лимит обновится в понедельник 00:00 UTC.`);
   }
 
   const mpName = MARKETPLACES[platform].name;
@@ -2391,7 +2398,7 @@ route("POST", /^\/api\/wb\/cards$/, async (ctx) => {
     publish_error: error,
     vision_model: visionModel,
     model,
-    used_today: used,
+    used_week: used,
     limit,
     remaining: Math.max(limit - used, 0),
   });

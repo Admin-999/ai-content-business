@@ -5,8 +5,8 @@
 
   var cfg = window.PAY_CONFIG || {};
   var PLANS = {
-    pro: { label: "PRO", amount: 299, days: 30, limit: "100 генераций в день" },
-    pro_plus: { label: "PRO+", amount: 499, days: 30, limit: "300 генераций в день" },
+    pro: { label: "PRO", amount: 299, days: 30, limit: "100 генераций в неделю" },
+    pro_plus: { label: "PRO+", amount: 499, days: 30, limit: "300 генераций в неделю" },
   };
 
   var params = new URLSearchParams(location.search);

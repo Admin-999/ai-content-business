@@ -376,7 +376,7 @@ function isServerAiDown(err) {
         btnEl.innerHTML = '<span class="spinner"></span>Публикуем… до минуты';
         try {
           const data = await api("/api/channels/" + btnEl.dataset.id + "/publish", { method: "POST" });
-          toast("Пост опубликован! Осталось генераций сегодня: " + data.remaining, "success");
+          toast("Пост опубликован! Осталось генераций на этой неделе: " + data.remaining, "success");
           loadChannels();
           loadUsage();
         } catch (err) {
@@ -721,7 +721,7 @@ function isServerAiDown(err) {
         return;
       }
       renderWbResult(data);
-      toast("Карточка готова! Осталось генераций сегодня: " + data.remaining, "success");
+      toast("Карточка готова! Осталось генераций на этой неделе: " + data.remaining, "success");
       loadWbCards();
       loadUsage();
     } catch (err) {

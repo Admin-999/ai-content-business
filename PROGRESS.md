@@ -227,3 +227,10 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - Бэкенд: `PRO_PLUS_PRICE_RUB` 990 → 499 в `supabase/functions/api/index.ts` и `backend/config.py`; в `.env.example` поправлено (`PRO_PRICE_RUB=299`, добавлены `PRO_PLUS_DAILY_LIMIT=300`, `PRO_PLUS_PRICE_RUB=499`).
   - Версии скриптов оплаты подняты: `pay-config.js?v=2`, `pay.js?v=2` в `pay.html`, чтобы браузеры не показали старую цену из кеша.
   - Тариф PRO (299 ₽) не менялся.
+- **01.12.2026 — лимиты тарифов переведены с «в день» на «в неделю».**
+  - Числа тарифов не менялись (Free 5, PRO 100, PRO+ 300), изменён **период обновления**: вместо ежедневного сброса в 00:00 UTC — сброс раз в неделю, в **понедельник 00:00 UTC**.
+  - Бэкенд (`supabase/functions/api/index.ts`): `usedToday` → `usedThisWeek` (считает генерации с `weekStartUtc()`), `dailyLimit` → `weeklyLimit`; добавлена функция `weekStartUtc()`; поля ответов `used_today` → `used_week`, `daily_limit` → `weekly_limit`. Обновлены тексты: регистрация, 429 при генерации/карточках/автопостинге, выдача подписки.
+  - Админ-аналитика (новые пользователи/генерации за день) осталась дневной — это статистика, а не лимит. Лимиты ИИ-ботов (200 ответов/день) не трогали — они не входят в тарифы.
+  - Фронтенд: подписи «в день» → «в неделю» на `index.html`, `dashboard.html`, `pay.html`, `offer.html`, `refund.html`, `terms.html`, `admin.html`, `telegram-channel-setup.html`, `marketplaces-setup.html`; в `dashboard.js` («На этой неделе: …»), `automation.js` и `admin.js` — поля `used_week`.
+  - Версии скриптов подняты: `dashboard.js?v=21`, `automation.js?v=20`, `admin.js?v=2`, `pay.js?v=3`, `pay-config.js?v=3`.
+  - Легаси-бэкенд на Python (`backend/`, `render.yaml`) не менялся — живой сайт ходит на Supabase Edge Function (`frontend/js/config.js` → `API_URL`).

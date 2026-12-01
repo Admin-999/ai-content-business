@@ -32,12 +32,13 @@ function renderUsage(u) {
 
   $("planName").textContent = u.plan === "pro_plus" ? "Тариф PRO+" : u.plan === "pro" ? "Тариф PRO" : "Бесплатный тариф";
 
-  const pct = u.limit ? Math.min(100, Math.round((u.used_today / u.limit) * 100)) : 0;
+  const used = (u.used_week != null ? u.used_week : u.used_today) || 0;
+  const pct = u.limit ? Math.min(100, Math.round((used / u.limit) * 100)) : 0;
   const bar = $("usageBar");
   bar.style.width = pct + "%";
   bar.className = "h-2 rounded-full transition-all " + (pct >= 100 ? "bg-rose-500" : "bg-indigo-500");
 
-  $("usageText").textContent = `Сегодня: ${u.used_today} из ${u.limit} генераций (осталось ${u.remaining})`;
+  $("usageText").textContent = `На этой неделе: ${used} из ${u.limit} генераций (осталось ${u.remaining})`;
   $("usageTotal").textContent = `Всего создано материалов: ${u.total_generated}`;
 
   $("upgradeCard").classList.toggle("hidden", u.plan !== "free");
@@ -297,7 +298,7 @@ async function generate(e) {
       saveLocalGeneration(topic, contentType, model, content);
       toast("Готово! Текст и картинка созданы прямо в браузере.", "success");
     } else {
-      toast("Готово! Осталось генераций сегодня: " + remaining, "success");
+      toast("Готово! Осталось генераций на этой неделе: " + remaining, "success");
       loadUsage();
       loadHistory();
     }
