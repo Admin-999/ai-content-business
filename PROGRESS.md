@@ -275,5 +275,7 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - **Картинки** (`generateImageBytes`): Agnes (`agnes-image-2.1-flash`) первым, Cloudflare FLUX вторым, Pollinations третьим.
   - **Распознавание фото товара** (vision, `describeImage`): раньше был только Gemini/Groq/свой прокси. Теперь добавлены Agnes и Cloudflare: Agnes → Cloudflare → Pollinations → прочие резервы. Для Agnes используется публичный URL фото (сохранённого в Supabase Storage), Cloudflare — родной формат (массив байт, модель `@cf/meta/llama-3.2-11b-vision-instruct`).
   - **Важно:** модель `agnes-2.5-flash` **выведена из эксплуатации 30.11.2026**. Текст и vision переведены на `agnes-3.0-flash` (поддерживает текст, картинки и кадры видео). Секрет `AGNES_VISION_MODEL` (по умолчанию = текстовая модель).
-  - Секреты: добавлены `AGNES_VISION_MODEL`, `CF_VISION_MODEL`. В `/api/diag` добавлены поля `agnesVisionModel`, `cfVisionModel`.
+  - Секреты: добавлены `AGNES_VISION_MODEL`, `CF_VISION_MODEL`. В `/api/diag` добавлены поля `agnesVisionModel`, `cfVisionModel` и проба `cloudflare-vision` (шлёт 1×1 пиксель через тот же код, что и в бою).
+  - **Лицензия модели Cloudflare:** vision-модель `@cf/meta/llama-3.2-11b-vision-instruct` требует однократного принятия лицензии Meta Llama 3.2 Community License. Cloudflare принимает её запросом с `prompt: "agree"` — `cfVision` делает это автоматически при первой ошибке «Model Agreement» (на аккаунте уже принято). Изменение можно отозвать в панели Cloudflare.
+  - Живая проверка `/api/diag`: `cloudflare-vision` → ok («Pink.»), `cloudflare-raw`/`cloudflare-image`/`pollinations` → ok; `agnes`/`deepseek`/`groq`/`gemini` → спят без ключей (401/403).
   - Проверка типов Deno 2.9.8: новых ошибок нет.
