@@ -2435,7 +2435,7 @@ function buildChannelPostPrompt(params: {
     : `Пост для Telegram-канала «${title}». О чём канал: ${description}`;
   const avoid = previous.length
     ? "\nНиже уже опубликованные посты — НЕ повторяй их темы, первые фразы, структуру и хештеги:\n" +
-      previous.map((p, i) => `  ${i + 1}. ${String(p).replace(/\s+/g, " ").slice(0, 160)}`).join("\n") + "\n"
+      previous.map((p, i) => `  ${i + 1}. ${String(p).replace(/\s+/g, " ").slice(0, 80)}`).join("\n") + "\n"
     : "";
   return "Ты — опытный SMM-редактор и копирайтер, который ведёт соцсети много лет.\n" +
     `Контекст: ${context}.\n` +
@@ -2443,9 +2443,22 @@ function buildChannelPostPrompt(params: {
     `Ракурс подачи: ${angle}.\n` +
     `Стиль изложения: ${style}${tone ? ` (тональность бренда: ${tone})` : ""}.\n` +
     `Формат: ${format}.\n` +
-    "Объём 120–220 слов. Первый абзац должен цеплять внимание. В конце — призыв к действию и 3–5 уместных хештегов.\n" +
+    "Объём — примерно 200 символов (не больше 220 символов, включая пробелы). Это очень короткий пост: 1–2 коротких предложения. Без хештегов, без длинных вступлений — сразу суть и при необходимости короткий призыв к действию в конце.\n" +
     avoid +
     "Пиши на русском языке. Выведи только готовый текст поста, без пояснений и служебных пометок. Без Markdown-разметки.";
+}
+
+// Жёсткая страховка: обрезает готовый пост до лимита символов, не ломая слова.
+// Сначала пытается закончить на границе предложения, затем на границе слова.
+function clampPostText(text: string, max: number): string {
+  let s = String(text || "").replace(/\s+/g, " ").trim();
+  if (s.length <= max) return s;
+  const slice = s.slice(0, max);
+  const sentenceEnd = Math.max(slice.lastIndexOf(". "), slice.lastIndexOf("! "), slice.lastIndexOf("? "));
+  if (sentenceEnd >= max * 0.6) return slice.slice(0, sentenceEnd + 1).trim();
+  const wordEnd = slice.lastIndexOf(" ");
+  if (wordEnd > 0) return (slice.slice(0, wordEnd).trim() + "…");
+  return slice.trim() + "…";
 }
 
 // Сколько всего постов уже сохранялось по каналу — задаёт позицию в ротации стилей.
@@ -2482,6 +2495,7 @@ async function publishChannelOnce(ch: PubChannel, ts: Date): Promise<{ status: s
       platform, title: ch.title, description: ch.description, tone: ch.tone, seq, previous,
     });
     [text, model] = await llmComplete(prompt, 0.9);
+    text = clampPostText(text, 200);
   } catch (e) {
     return { status: "failed", text: "", error: String(e) };
   }
