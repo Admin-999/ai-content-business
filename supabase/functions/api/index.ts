@@ -486,6 +486,36 @@ async function generateImageBytes(
   width = 1024,
   height = 1024,
 ): Promise<{ bytes: Uint8Array; mime: string; url: string } | null> {
+  // 1) Cloudflare Workers AI (FLUX) — бесплатный дневной лимит, обычно без
+  // водяного знака. Включается автоматически, если заданы CF_ACCOUNT_ID/CF_API_TOKEN.
+  if (CF_ACCOUNT && CF_TOKEN) {
+    try {
+      const resp = await fetch(
+        "https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/@cf/black-forest-labs/flux-1-schnell",
+        {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + CF_TOKEN, "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: prompt, steps: 4 }),
+          signal: AbortSignal.timeout(90000),
+        },
+      );
+      if (resp.ok) {
+        const data: any = await resp.json();
+        const b64 = data && data.result && data.result.image;
+        if (b64) {
+          const bytes = b64urlDecode(b64);
+          if (bytes.length > 1024) {
+            const stored = await savePhoto(bytes, "image/jpeg");
+            return { bytes, mime: "image/jpeg", url: stored };
+          }
+        }
+      }
+    } catch {
+      // CF недоступен — пробуем Pollinations ниже
+    }
+  }
+
+  // 2) Pollinations: с ключом IMAGE_API_KEY — без водяного знака, иначе без ключа.
   const seed = Math.floor(Math.random() * 1000000000);
   const q = "?width=" + width + "&height=" + height + "&seed=" + seed;
   const encoded = encodeURIComponent(prompt);
@@ -1371,6 +1401,13 @@ route("GET", /^\/api\/diag$/, async () => {
     const cfTxt = await cfResp.text();
     out.push({ label: "cloudflare-raw", ok: cfResp.ok, ms: 0, sample: cfTxt.slice(0, 300) });
   } catch (e) { out.push({ label: "cloudflare-raw", ok: false, ms: 0, err: (e as Error)?.message }); }
+  try {
+    const imgResp = await fetch("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/run/@cf/black-forest-labs/flux-1-schnell", { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + CF_TOKEN }, body: JSON.stringify({ prompt: "a small red apple on a white table", steps: 4 }), signal: AbortSignal.timeout(60000) });
+    const imgTxt = await imgResp.text();
+    let imgBytes = 0;
+    try { const j = JSON.parse(imgTxt); if (j && j.result && j.result.image) imgBytes = b64urlDecode(j.result.image).length; } catch (_) { /* ignore */ }
+    out.push({ label: "cloudflare-image", ok: imgResp.ok && imgBytes > 1024, bytes: imgBytes, sample: imgTxt.slice(0, 60) });
+  } catch (e) { out.push({ label: "cloudflare-image", ok: false, bytes: 0, err: (e as Error)?.message }); }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
   return json({ groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, probes: out });
 });
