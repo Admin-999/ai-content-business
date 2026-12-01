@@ -1604,6 +1604,19 @@ route("GET", /^\/api\/diag$/, async () => {
     const vText = await cfVision("What color is this image? Answer in one word.", onePx);
     out.push({ label: "cloudflare-vision", ok: !!vText, ms: 0, sample: vText.slice(0, 120) });
   } catch (e) { out.push({ label: "cloudflare-vision", ok: false, ms: 0, err: (e as Error)?.message }); }
+  if (AGNES_KEY) {
+    // Основной провайдер распознавания — тем же кодом, что и в бою: compatVision(Agnes).
+    try {
+      const onePx = b64urlDecode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+      const vText = await compatVision(AGNES_BASE, AGNES_KEY, AGNES_VISION_MODEL, "What color is this image? Answer in one word.", "image/png", bytesToBase64(onePx), 60000);
+      out.push({ label: "agnes-vision", ok: !!vText, ms: 0, sample: vText.slice(0, 120) });
+    } catch (e) { out.push({ label: "agnes-vision", ok: false, ms: 0, err: (e as Error)?.message }); }
+    // Основной провайдер картинок — тем же кодом, что и в бою: agnesImageBytes.
+    try {
+      const imgBytes = await agnesImageBytes("a small red apple on a white table", 512, 512);
+      out.push({ label: "agnes-image", ok: !!imgBytes && imgBytes.length > 1024, bytes: imgBytes ? imgBytes.length : 0, ms: 0 });
+    } catch (e) { out.push({ label: "agnes-image", ok: false, bytes: 0, ms: 0, err: (e as Error)?.message }); }
+  }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
   return json({ agnesKeyLen: AGNES_KEY.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, probes: out });
 });
