@@ -5,7 +5,8 @@
   "use strict";
 
   var cfg = window.PAY_CONFIG || {};
-  var API = (window.APP_CONFIG && window.APP_CONFIG.API_URL) || "";
+  var API = (window.APP_CONFIG && window.APP_CONFIG.API_URL) ||
+    "https://yapnxwamxmyobnffdhvu.supabase.co/functions/v1/api";
   var PLANS = {
     pro: { label: "PRO", amount: 299 },
     pro_plus: { label: "PRO+", amount: 499 },
@@ -56,7 +57,7 @@
       }
       return { error: (d && (d.error || d.message)) || ("Ошибка " + r.status) };
     } catch (e) {
-      return null;
+      return { error: "Не удалось связаться с сервером оплаты: " + ((e && e.message) || e) };
     }
   }
 
