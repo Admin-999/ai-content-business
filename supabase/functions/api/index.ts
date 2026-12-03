@@ -105,6 +105,16 @@ const PRO_PLUS_PRICE_RUB = 499;
 const PRO_PERIOD_DAYS = 30;
 const BOT_DAILY_REPLY_LIMIT = 200;
 
+// --- Оплата: Т-Банк (Т-Касса, интернет-эквайринг) ---------------------------
+// Тестовый терминал подключается только через секреты Supabase
+// (TBANK_TERMINAL_KEY / TBANK_PASSWORD). Ключи НЕ хранятся в репозитории и
+// НЕ попадают на фронтенд — всю работу с API делает сервер.
+const TBANK_TERMINAL_KEY = (Deno.env.get("TBANK_TERMINAL_KEY") || "").trim();
+const TBANK_PASSWORD = (Deno.env.get("TBANK_PASSWORD") || "").trim();
+const TBANK_API_URL = (Deno.env.get("TBANK_API_URL") || "https://securepay.tinkoff.ru/v2").replace(/\/+$/, "");
+const SITE_URL = (Deno.env.get("SITE_URL") || "https://ai-kontet.ru").replace(/\/+$/, "");
+const TBANK_ENABLED = !!(TBANK_TERMINAL_KEY && TBANK_PASSWORD);
+
 // Маркетплейсы
 const WB_CONTENT_API = "https://content-api.wildberries.ru";
 const CMP_UPLOAD_URL = "https://cmp.wildberries.ru/cmp/uploadApiPhoto";
@@ -1799,7 +1809,7 @@ route("GET", /^\/api\/diag$/, async () => {
     } catch (e) { out.push({ label: "agnes-image", ok: false, bytes: 0, ms: 0, err: (e as Error)?.message }); }
   }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
-  return json({ agnesKeyLen: AGNES_KEY.length, agnesKeyCount: AGNES_KEYS.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, probes: out });
+  return json({ agnesKeyLen: AGNES_KEY.length, agnesKeyCount: AGNES_KEYS.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, tbankEnabled: TBANK_ENABLED, tbankTerminal: TBANK_TERMINAL_KEY ? TBANK_TERMINAL_KEY.slice(0, 6) + "…" : "", tbankApiUrl: TBANK_API_URL, siteUrl: SITE_URL, probes: out });
 });
 route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functions)", status: "ok" }));
 
@@ -2076,6 +2086,130 @@ route("GET", /^\/api\/subscription$/, async (ctx) => {
       expires_at: iso(r.expires_at),
     },
   });
+});
+
+// --- Оплата: Т-Банк (Т-Касса, интернет-эквайринг) ---------------------------
+// Тестовый терминал задаётся секретами TBANK_TERMINAL_KEY / TBANK_PASSWORD.
+// Ключи хранятся только на сервере и никогда не уходят на фронтенд.
+
+async function sha256hex(s: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// Подпись Т-Кассы (Token): значения всех параметров (кроме Token, Receipt, DATA
+// и вложенных объектов) в алфавитном порядке + пароль, затем SHA-256.
+async function tbankToken(params: Record<string, unknown>): Promise<string> {
+  const flat: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (v === undefined || v === null) continue;
+    if (k === "Token" || k === "Receipt" || k === "DATA") continue;
+    if (typeof v === "object") continue;
+    flat[k] = String(v);
+  }
+  flat["Password"] = TBANK_PASSWORD;
+  return await sha256hex(Object.keys(flat).sort().map((k) => flat[k]).join(""));
+}
+
+async function tbankCall(method: string, params: Record<string, unknown>): Promise<any> {
+  const token = await tbankToken(params);
+  const resp = await fetch(TBANK_API_URL + "/" + method, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...params, Token: token }),
+    signal: AbortSignal.timeout(30000),
+  });
+  return await resp.json().catch(() => null);
+}
+
+// Платёж подтверждён? Проверяем статус в ответе Т-Кассы.
+function tbankPaid(data: any): boolean {
+  const okStat = (s: unknown) => ["CONFIRMED", "AUTHORIZED"].includes(String(s));
+  if (!data || !data.Success) return false;
+  if (Array.isArray(data.Payments)) return data.Payments.some((p: any) => okStat(p && p.Status));
+  return okStat(data.Status);
+}
+
+// Активирует подписку по OrderId (после подтверждения платежа).
+async function activateByOrderId(orderId: string): Promise<boolean> {
+  const rows = await sql<{ id: string; user_id: string; plan: string; status: string }[]>`
+    SELECT id, user_id, plan, status FROM subscriptions WHERE payment_ref = ${orderId} LIMIT 1`;
+  if (!rows.length) return false;
+  const s = rows[0];
+  if (s.status === "active") return true;
+  const started = now();
+  const expires = new Date(started.getTime() + PRO_PERIOD_DAYS * 86400_000);
+  await sql`UPDATE subscriptions SET status = 'active', started_at = ${started}, expires_at = ${expires} WHERE id = ${s.id}`;
+  await sql`UPDATE users SET plan = ${s.plan}, plan_expires_at = ${expires} WHERE id = ${s.user_id}`;
+  return true;
+}
+
+// Создать платёж и получить ссылку на оплату.
+route("POST", /^\/api\/pay\/tbank\/init$/, async (ctx) => {
+  const user = await currentUser(ctx.req);
+  if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  if (!TBANK_ENABLED) return fail(503, "Онлайн-оплата пока не подключена. Напишите нам — пришлём ссылку.");
+  const body = await ctx.req.json().catch(() => ({}));
+  const plan = String(body.plan || "pro");
+  if (!["pro", "pro_plus"].includes(plan)) return fail(422, "Доступны тарифы 'pro' и 'pro_plus'.");
+  const price = plan === "pro" ? PRO_PRICE_RUB : PRO_PLUS_PRICE_RUB;
+  const orderId = "AC-" + uuid().replace(/-/g, "").slice(0, 24);
+  await sql`INSERT INTO subscriptions (id, user_id, plan, status, amount_rub, payment_ref, started_at, expires_at)
+            VALUES (${uuid()}, ${user.id}, ${plan}, 'pending', ${price}, ${orderId}, ${now()}, ${null})`;
+  const title = plan === "pro" ? "PRO" : "PRO+";
+  const init = await tbankCall("Init", {
+    TerminalKey: TBANK_TERMINAL_KEY,
+    Amount: price * 100,
+    OrderId: orderId,
+    Description: `Подписка AI Контент ${title} на 30 дней`,
+    SuccessURL: `${SITE_URL}/pay.html?plan=${plan}&pay=success&order=${orderId}`,
+    FailURL: `${SITE_URL}/pay.html?plan=${plan}&pay=fail&order=${orderId}`,
+  });
+  if (!init || !init.Success || !init.PaymentURL) {
+    return fail(502, `Не удалось создать платёж: ${(init && (init.Message || init.Details)) || "нет ответа"}`);
+  }
+  return json({
+    payment_url: init.PaymentURL,
+    order_id: orderId,
+    plan,
+    amount_rub: price,
+    test: TBANK_TERMINAL_KEY.toUpperCase().endsWith("DEMO"),
+  });
+});
+
+// Проверка статуса платежа после возврата с оплаты (по номеру заказа).
+route("POST", /^\/api\/pay\/tbank\/check$/, async (ctx) => {
+  const user = await currentUser(ctx.req);
+  if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  if (!TBANK_ENABLED) return fail(503, "Онлайн-оплата пока не подключена.");
+  const body = await ctx.req.json().catch(() => ({}));
+  const orderId = String(body.order_id || "").trim();
+  if (!orderId) return fail(422, "Не указан номер заказа.");
+  const own = await sql<{ id: string; plan: string; status: string }[]>`
+    SELECT id, plan, status FROM subscriptions WHERE payment_ref = ${orderId} AND user_id = ${user.id} LIMIT 1`;
+  if (!own.length) return fail(404, "Платёж не найден.");
+  let status = own[0].status;
+  if (status !== "active") {
+    const st = await tbankCall("CheckOrder", { TerminalKey: TBANK_TERMINAL_KEY, OrderId: orderId });
+    if (tbankPaid(st)) {
+      await activateByOrderId(orderId);
+      status = "active";
+    }
+  }
+  const fresh = await sql<{ status: string; plan: string }[]>`
+    SELECT status, plan FROM subscriptions WHERE payment_ref = ${orderId} LIMIT 1`;
+  return json({ status: fresh[0]?.status || status, plan: fresh[0]?.plan || own[0].plan });
+});
+
+// Уведомление от Т-Кассы о смене статуса платежа (webhook).
+route("POST", /^\/api\/pay\/tbank\/notification$/, async (ctx) => {
+  const body: any = await ctx.req.json().catch(() => ({}));
+  const tokenOk = body && typeof body === "object" && TBANK_ENABLED &&
+    (await tbankToken(body)) === body.Token;
+  if (!tokenOk) return new Response("BAD TOKEN", { status: 403 });
+  const orderId = String(body.OrderId || "");
+  if (orderId && tbankPaid(body)) await activateByOrderId(orderId);
+  return new Response("OK", { status: 200 });
 });
 
 // --- Админка: управление пользователями и подписками ------------------------

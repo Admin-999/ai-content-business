@@ -1,9 +1,12 @@
-// Страница оплаты через СБП.
-// Ссылки и реквизиты берутся из js/pay-config.js — код трогать не нужно.
+// Страница оплаты.
+// Основной путь — платёж создаётся на сервере через Т-Банк (Т-Касса) и мы
+// открываем ссылку на оплату. Резерв — статичные ссылки СБП из pay-config.js,
+// затем — письмо на e-mail. Ключи Т-Банка живут только на сервере.
 (function () {
   "use strict";
 
   var cfg = window.PAY_CONFIG || {};
+  var API = (window.APP_CONFIG && window.APP_CONFIG.API_URL) || "";
   var PLANS = {
     pro: { label: "PRO", amount: 299, days: 30, limit: "100 генераций в неделю" },
     pro_plus: { label: "PRO+", amount: 499, days: 30, limit: "300 генераций в неделю" },
@@ -11,9 +14,11 @@
 
   var params = new URLSearchParams(location.search);
   var plan = params.get("plan") === "pro_plus" ? "pro_plus" : "pro";
+  var tbankCache = {}; // план -> { url, test }
 
   function $(id) { return document.getElementById(id); }
   function money(n) { return n.toLocaleString("ru-RU") + " ₽"; }
+  function token() { return localStorage.getItem("ac_token") || ""; }
 
   function linkFor(p) {
     return String((cfg.links && cfg.links[p]) || "").trim();
@@ -22,7 +27,62 @@
     return String((cfg.qrImages && cfg.qrImages[p]) || "").trim();
   }
 
-  // QR строим локально (js/vendor/qrcode.min.js), без внешних сервисов.
+  // Создаёт платёж в Т-Банке через наш сервер. Возвращает { url, test } | null.
+  async function initTbank(p) {
+    if (tbankCache[p]) return tbankCache[p];
+    var t = token();
+    if (!t || !API) return null;
+    try {
+      var r = await fetch(API + "/api/pay/tbank/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + t },
+        body: JSON.stringify({ plan: p }),
+      });
+      if (!r.ok) return null;
+      var d = await r.json();
+      if (d && d.payment_url) {
+        tbankCache[p] = { url: d.payment_url, test: !!d.test };
+        return tbankCache[p];
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function showBanner(kind, text) {
+    var box = $("payBanner");
+    if (!box) return;
+    var styles = {
+      success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-100",
+      warn: "border-amber-500/30 bg-amber-500/10 text-amber-100",
+    };
+    box.className = "mt-6 rounded-xl border p-4 text-sm " + (styles[kind] || styles.warn);
+    box.textContent = text;
+  }
+
+  async function checkReturn() {
+    var pay = params.get("pay");
+    var order = params.get("order");
+    if (!pay || !order || !token() || !API) return;
+    try {
+      var r = await fetch(API + "/api/pay/tbank/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token() },
+        body: JSON.stringify({ order_id: order }),
+      });
+      var d = await r.json();
+      if (d && d.status === "active") {
+        showBanner("success", "Оплата прошла! Тариф " +
+          (d.plan === "pro_plus" ? "PRO+" : "PRO") + " активирован. Перенаправляем в кабинет…");
+        tbankCache = {};
+        setTimeout(function () { location.href = "dashboard.html"; }, 2500);
+      } else if (pay === "fail") {
+        showBanner("warn", "Оплата не завершена. Попробуйте ещё раз.");
+      } else {
+        showBanner("warn", "Платёж обрабатывается. Если тариф не появился в течение 15 минут — напишите нам.");
+      }
+    } catch (e) {}
+  }
+
   function renderQr(link, imageUrl) {
     var box = $("payQr");
     var err = $("qrError");
@@ -31,7 +91,7 @@
 
     if (imageUrl) {
       var img = document.createElement("img");
-      img.alt = "QR-код для оплаты через СБП";
+      img.alt = "QR-код для оплаты";
       img.className = "h-56 w-56";
       img.onerror = function () {
         img.remove();
@@ -71,24 +131,37 @@
     });
   }
 
-  function render() {
+  async function render() {
     var p = PLANS[plan];
     selectPlanCard();
 
     $("payAmount").textContent = money(p.amount);
     $("payPlanLabel").textContent = p.label + " · " + p.days + " дней · " + p.limit;
 
-    var link = linkFor(plan);
-    var ready = !!link;
+    var isTest = false;
+    var link = "";
 
+    // 1) Оплата через Т-Банк (создаёт сервер).
+    if (token()) {
+      var pay = await initTbank(plan);
+      if (pay && pay.url) {
+        link = pay.url;
+        isTest = !!pay.test;
+      }
+    }
+    // 2) Резерв — статичная ссылка СБП из конфига.
+    if (!link) link = linkFor(plan);
+
+    var ready = !!link;
     $("payReady").classList.toggle("hidden", !ready);
     $("payNotReady").classList.toggle("hidden", ready);
+
+    var note = $("payTestNote");
+    if (note) note.classList.toggle("hidden", !isTest);
 
     if (ready) {
       var open = $("payOpen");
       open.href = link;
-      // На телефоне открываем в этом же окне (чтобы сработал переход в приложение),
-      // на компьютере — в новой вкладке, чтобы сайт остался под рукой.
       var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
       if (isMobile) {
         open.removeAttribute("target");
@@ -99,7 +172,6 @@
 
       renderQr(link, qrImageFor(plan));
 
-      // Запасной вариант по номеру телефона
       var phone = String(cfg.fallbackPhone || "").trim();
       var phoneBox = $("phoneFallback");
       if (phone) {
@@ -139,7 +211,7 @@
   });
 
   $("copyLink").addEventListener("click", function () {
-    var link = linkFor(plan);
+    var link = tbankCache[plan] ? tbankCache[plan].url : linkFor(plan);
     if (!link) return;
     copyText(link, $("copyHint"));
   });
@@ -176,5 +248,6 @@
     }
   }
 
+  checkReturn();
   render();
 })();

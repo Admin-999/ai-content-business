@@ -37,6 +37,9 @@
       и без автоматических списаний.
     </p>
 
+    <!-- Результат возврата с оплаты -->
+    <div id="payBanner" class="mt-6 hidden"></div>
+
     <!-- Шаг 1. Тариф -->
     <h2 class="mt-10 text-lg font-semibold">1. Выберите тариф</h2>
     <div class="mt-4 grid gap-4 sm:grid-cols-2">
@@ -86,6 +89,9 @@
             <p class="mt-3 text-xs leading-relaxed text-slate-500">
               Откроется страница СБП со списком банков. Выберите свой — приложение
               откроется с уже заполненными получателем и суммой.
+            </p>
+            <p id="payTestNote" class="mt-3 hidden text-xs text-amber-300/90">
+              Тестовый режим оплаты — реальные деньги не списываются.
             </p>
 
             <div class="mt-4 flex items-center gap-3 text-xs text-slate-500">
@@ -185,6 +191,6 @@
 
   <script src="js/vendor/qrcode.min.js?v=1"></script>
   <script src="js/pay-config.js?v=3"></script>
-  <script src="js/pay.js?v=3"></script>
+  <script src="js/pay.js?v=4"></script>
 </body>
 </html>
