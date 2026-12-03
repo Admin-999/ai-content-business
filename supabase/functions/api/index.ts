@@ -1947,11 +1947,20 @@ route("POST", /^\/api\/auth\/login$/, async (ctx) => {
 route("GET", /^\/api\/auth\/me$/, async (ctx) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  let plan = user.plan;
+  let planExpires = user.plan_expires_at;
+  if (plan === "free") {
+    // Страховка: если платёж уже прошёл, а возврат/webhook не сработали — активируем.
+    await syncPendingPayments(user.id);
+    const u2 = await sql<{ plan: string; plan_expires_at: Date | null }[]>`
+      SELECT plan, plan_expires_at FROM users WHERE id = ${user.id} LIMIT 1`;
+    if (u2.length) { plan = u2[0].plan; planExpires = u2[0].plan_expires_at; }
+  }
   return json({
     id: user.id,
     email: user.email,
-    plan: user.plan,
-    plan_expires_at: iso(user.plan_expires_at),
+    plan,
+    plan_expires_at: iso(planExpires),
   });
 });
 
@@ -2236,6 +2245,25 @@ async function activateByOrderId(orderId: string): Promise<boolean> {
   await sql`UPDATE subscriptions SET status = 'active', started_at = ${started}, expires_at = ${expires} WHERE id = ${s.id}`;
   await sql`UPDATE users SET plan = ${s.plan}, plan_expires_at = ${expires} WHERE id = ${s.user_id}`;
   return true;
+}
+
+// Самовосстановление: перепроверяем «зависшие» (pending) платежи пользователя за
+// последние сутки и активируем уже оплаченные. Страховка на случай, если браузер
+// не вернулся на SuccessURL, страница не открылась или webhook не настроен.
+async function syncPendingPayments(userId: string): Promise<void> {
+  if (!TBANK_ENABLED) return;
+  try {
+    const rows = await sql<{ payment_ref: string }[]>`
+      SELECT payment_ref FROM subscriptions
+      WHERE user_id = ${userId} AND status = 'pending'
+        AND payment_ref IS NOT NULL
+        AND started_at > now() - interval '1 day'
+      ORDER BY started_at DESC LIMIT 5`;
+    for (const r of rows) {
+      const st = await tbankCall("CheckOrder", { TerminalKey: TBANK_TERMINAL_KEY, OrderId: r.payment_ref });
+      if (tbankPaid(st)) await activateByOrderId(r.payment_ref);
+    }
+  } catch (_e) { /* не мешаем основному ответу */ }
 }
 
 // Создать платёж и получить ссылку на оплату.
