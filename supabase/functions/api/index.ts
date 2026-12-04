@@ -1936,6 +1936,27 @@ route("GET", /^\/api\/diag$/, async () => {
     } catch (e) { out.push({ label: "agnes-image", ok: false, bytes: 0, ms: 0, err: (e as Error)?.message }); }
   }
   await probe("compat", () => compatChat(LLM_BASE, LLM_KEY, LLM_MODEL, "Say OK", 0.1, 16, 30000));
+  // Проверка терминала Т-Банка: CheckOrder по несуществующему заказу ничего не
+  // создаёт и не меняет, но подтверждает, что терминал активен и пара
+  // TerminalKey/Password верна. Коды: 202 — терминал заблокирован,
+  // 204 — неверная подпись (не тот пароль), иной код — терминал отвечает штатно.
+  if (TBANK_ENABLED) {
+    try {
+      const st = await tbankCall("CheckOrder", { TerminalKey: TBANK_TERMINAL_KEY, OrderId: "diagnostic-probe" });
+      const code = st && String(st.ErrorCode || "");
+      out.push({
+        label: "tbank",
+        ok: !!(st && (st.Success || (code && code !== "202" && code !== "204"))),
+        errorCode: code || null,
+        message: (st && st.Message) || null,
+        sample: JSON.stringify(st).slice(0, 160),
+      });
+    } catch (e) {
+      out.push({ label: "tbank", ok: false, err: (e as Error)?.message });
+    }
+  } else {
+    out.push({ label: "tbank", ok: false, err: "терминал не настроен" });
+  }
   return json({ agnesKeyLen: AGNES_KEY.length, agnesKeyCount: AGNES_KEYS.length, agnesTextModel: AGNES_TEXT_MODEL, agnesVisionModel: AGNES_VISION_MODEL, agnesImageModel: AGNES_IMAGE_MODEL, deepseekKeyLen: DEEPSEEK_KEY.length, deepseekModel: DEEPSEEK_MODEL, groqKeyLen: GROQ_API_KEY.length, groqModel: GROQ_TEXT_MODEL, geminiKeyLen: GEMINI_API_KEY.length, cfAccLen: CF_ACCOUNT.length, cfTokLen: CF_TOKEN.length, cfTokHead: CF_TOKEN.slice(0,5), cfModel: CF_MODEL, cfVisionModel: CF_VISION_MODEL, tbankEnabled: TBANK_ENABLED, tbankTerminal: TBANK_TERMINAL_KEY ? TBANK_TERMINAL_KEY.slice(0, 6) + "…" : "", tbankApiUrl: TBANK_API_URL, tbankCustomClient: typeof (Deno as any).createHttpClient === "function", siteUrl: SITE_URL, probes: out });
 });
 route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functions)", status: "ok" }));
