@@ -909,50 +909,22 @@ async function generateImage(prompt: string, width = 1024, height = 1024): Promi
 // при неудаче — следующий ключ, затем Cloudflare и Pollinations. Так модели не
 // смешиваются, а картинка строится по смыслу только что написанного текста.
 // Если ни одна пара не дала картинку, но текст получился — возвращаем текст без
-// картинки (кабинет покажет клиентский резерв). Возвращает { text, model, imageUrl }.
-async function generateTextAndImage(
-  topic: string,
-  contentType: string,
-  tone: string,
-  language: string,
+// картинки. Используется и в кабинете, и в автопостинге каналов.
+type GenPair = {
+  label: string;
+  text: () => Promise<string>;
+  image: (text: string) => Promise<string | null>;
+};
+
+// Общее ядро парной генерации. Если wantImage = false, картинки не создаются —
+// только текст (не тратим лишние попытки у провайдеров).
+async function generatePaired(
+  pairs: GenPair[],
+  fallbackPrompt: string,
+  wantImage = true,
+  temperature = 0.8,
 ): Promise<{ text: string; model: string; imageUrl: string | null }> {
-  const variant = Math.floor(Math.random() * 1000);
-  const textPrompt = buildPrompt(topic, contentType, tone, language, variant);
   const errors: string[] = [];
-
-  type Pair = {
-    label: string;
-    text: () => Promise<string>;
-    image: (text: string) => Promise<string | null>;
-  };
-  const pairs: Pair[] = [];
-
-  // 1) Agnes — по ключам; текст и картинка строго одним ключом.
-  AGNES_KEYS.forEach((key, i) => {
-    const label = "agnes" + (AGNES_KEYS.length > 1 ? "-" + (i + 1) : "") + ":" + AGNES_TEXT_MODEL;
-    pairs.push({
-      label,
-      text: () => compatChat(AGNES_BASE, key, AGNES_TEXT_MODEL, textPrompt, 0.8, 4096, 40000),
-      image: async (t) => saveImageUrl(await agnesImageBytes(key, imagePrompt(topic, contentType, t), 1024, 1024)),
-    });
-  });
-
-  // 2) Cloudflare — текст и картинка (FLUX) с одного аккаунта.
-  if (CF_ACCOUNT && CF_TOKEN) {
-    pairs.push({
-      label: "cloudflare:" + CF_MODEL,
-      text: () => compatChat("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1", CF_TOKEN, CF_MODEL, textPrompt, 0.8, 2048, 30000),
-      image: async (t) => saveImageUrl(await cfImageBytes(imagePrompt(topic, contentType, t))),
-    });
-  }
-
-  // 3) Pollinations — текст и картинка без ключа, последний рубеж.
-  pairs.push({
-    label: "pollinations:openai",
-    text: () => compatChat("https://text.pollinations.ai/openai", "", "openai", textPrompt, 0.8, 2048, 40000),
-    image: async (t) => saveImageUrl(await pollinationsImageBytes(imagePrompt(topic, contentType, t), 1024, 1024)),
-  });
-
   let firstText = "";
   let firstModel = "";
   for (const p of pairs) {
@@ -967,6 +939,8 @@ async function generateTextAndImage(
       errors.push(p.label + ": пустой текст");
       continue;
     }
+    // Картинка не нужна — сразу отдаём текст первого ответившего провайдера.
+    if (!wantImage) return { text, model: p.label, imageUrl: null };
     if (!firstText) { firstText = text; firstModel = p.label; }
     let url: string | null = null;
     try {
@@ -983,13 +957,75 @@ async function generateTextAndImage(
 
   // Последний рубеж по тексту: прочие бесплатные резервы (DeepSeek/Groq/Gemini/…).
   try {
-    const [t, m] = await llmComplete(textPrompt);
+    const [t, m] = await llmComplete(fallbackPrompt, temperature);
     if (t) return { text: t, model: m, imageUrl: null };
   } catch (e) {
     errors.push("резервы: " + (e instanceof Error ? e.message : String(e)));
   }
 
   throw new Error("Все бесплатные AI-провайдеры недоступны (" + errors.join("; ") + ")");
+}
+
+// Провайдеры пары «текст + картинка» в заданном владельцем порядке: Agnes по
+// ключам, затем Cloudflare, затем Pollinations. imagePromptText строит промпт
+// картинки уже по готовому тексту — так картинка соответствует смыслу поста.
+function buildGenPairs(
+  textPrompt: string,
+  imagePromptText: (text: string) => string,
+  temperature: number,
+): GenPair[] {
+  const pairs: GenPair[] = [];
+
+  // 1) Agnes — по ключам; текст и картинка строго одним ключом.
+  AGNES_KEYS.forEach((key, i) => {
+    const label = "agnes" + (AGNES_KEYS.length > 1 ? "-" + (i + 1) : "") + ":" + AGNES_TEXT_MODEL;
+    pairs.push({
+      label,
+      text: () => compatChat(AGNES_BASE, key, AGNES_TEXT_MODEL, textPrompt, temperature, 4096, 40000),
+      image: async (t) => saveImageUrl(await agnesImageBytes(key, imagePromptText(t), 1024, 1024)),
+    });
+  });
+
+  // 2) Cloudflare — текст и картинка (FLUX) с одного аккаунта.
+  if (CF_ACCOUNT && CF_TOKEN) {
+    pairs.push({
+      label: "cloudflare:" + CF_MODEL,
+      text: () => compatChat("https://api.cloudflare.com/client/v4/accounts/" + CF_ACCOUNT + "/ai/v1", CF_TOKEN, CF_MODEL, textPrompt, temperature, 2048, 30000),
+      image: async (t) => saveImageUrl(await cfImageBytes(imagePromptText(t))),
+    });
+  }
+
+  // 3) Pollinations — текст и картинка без ключа, последний рубеж.
+  pairs.push({
+    label: "pollinations:openai",
+    text: () => compatChat("https://text.pollinations.ai/openai", "", "openai", textPrompt, temperature, 2048, 40000),
+    image: async (t) => saveImageUrl(await pollinationsImageBytes(imagePromptText(t), 1024, 1024)),
+  });
+
+  return pairs;
+}
+
+async function generateTextAndImage(
+  topic: string,
+  contentType: string,
+  tone: string,
+  language: string,
+): Promise<{ text: string; model: string; imageUrl: string | null }> {
+  const variant = Math.floor(Math.random() * 1000);
+  const textPrompt = buildPrompt(topic, contentType, tone, language, variant);
+  const pairs = buildGenPairs(textPrompt, (t) => imagePrompt(topic, contentType, t), 0.8);
+  return await generatePaired(pairs, textPrompt, true, 0.8);
+}
+
+// Парная генерация для автопостинга канала: текст по промпту канала и, если
+// уместно, картинка тем же провайдером/ключом — по смыслу готового поста.
+async function generateChannelPost(
+  textPrompt: string,
+  wantImage: boolean,
+  imagePromptText: (text: string) => string,
+): Promise<{ text: string; model: string; imageUrl: string | null }> {
+  const pairs = buildGenPairs(textPrompt, imagePromptText, 0.9);
+  return await generatePaired(pairs, textPrompt, wantImage, 0.9);
 }
 
 // --- Supabase Storage (media) -------------------------------------------------------
@@ -2786,6 +2822,17 @@ const AUTOPOST_FORMATS = [
   "пост-вопрос: начни с вопроса читателю и раскрой ответ",
 ];
 
+// Картинка уместна не в каждом посте. Ракурсы, которые выигрывают от визуала
+// (советы, подборки, кейсы, закулисье, анонсы, чек-листы), публикуем с картинкой;
+// короткие вопросы и разборы мифов — обычным текстом. Определяем по номеру поста,
+// чтобы визуал шёл вперемешку с текстом, а не подряд.
+function postWantsImage(seq: number, platform: string): boolean {
+  // Instagram не публикует пост без изображения — там картинка нужна всегда.
+  if (platform === "instagram") return true;
+  const angle = AUTOPOST_ANGLES[seq % AUTOPOST_ANGLES.length];
+  return /совет|подборк|кейс|закулисье|анонс|чек-лист|топ/.test(angle);
+}
+
 function buildChannelPostPrompt(params: {
   platform: string; title: string; description: string; tone: string;
   seq: number; previous: string[];
@@ -2851,15 +2898,19 @@ async function publishChannelOnce(ch: PubChannel, ts: Date): Promise<{ status: s
     return { status: "failed", text: "", error: "Аккаунт Instagram подключён не полностью — удалите канал и подключите заново." };
   }
 
-  let text: string, model: string;
+  let text: string, model: string, imageUrl: string | null;
   try {
     const seq = await channelPostCount(ch.id);
     const previous = await lastChannelPostTexts(ch.id, 3);
     const prompt = buildChannelPostPrompt({
       platform, title: ch.title, description: ch.description, tone: ch.tone, seq, previous,
     });
-    [text, model] = await llmComplete(prompt, 0.9);
-    text = clampPostText(text, 200);
+    const wantImage = postWantsImage(seq, platform);
+    // Текст и (когда уместно) картинку создаёт один и тот же провайдер/ключ.
+    const gen = await generateChannelPost(prompt, wantImage, (t) => imagePrompt(ch.title, "post", t));
+    text = clampPostText(gen.text, 200);
+    model = gen.model;
+    imageUrl = gen.imageUrl;
   } catch (e) {
     return { status: "failed", text: "", error: String(e) };
   }
@@ -2870,20 +2921,31 @@ async function publishChannelOnce(ch: PubChannel, ts: Date): Promise<{ status: s
       return { status: "failed", text, error: "Токен Instagram истёк — сгенерируйте новый в кабинете Meta и подключите аккаунт заново." };
     }
     try {
-      const jpg = await makeCardJpeg(ch.title, text);
-      const imageUrl = await storageUpload(`ig/${uuid()}.jpg`, jpg, "image/jpeg");
-      await igPublishImage(token, ch.ig_user_id!, imageUrl, text);
+      // Instagram не публикует пост без картинки: если AI-картинка не получилась,
+      // рисуем фирменную текстовую карточку.
+      let media = imageUrl;
+      if (!media) {
+        const jpg = await makeCardJpeg(ch.title, text);
+        media = await storageUpload(`ig/${uuid()}.jpg`, jpg, "image/jpeg");
+      }
+      await igPublishImage(token, ch.ig_user_id!, media, text);
     } catch (e) {
       return { status: "failed", text, error: String((e as Error)?.message || e) };
     }
   } else {
     try {
       const chat = ch.channel_username.replace(/^@/, "");
-      await tgCall("sendMessage", {
-        chat_id: /^-?\d+$/.test(chat) ? chat : `@${chat}`,
-        text: text.slice(0, 4000),
-        disable_web_page_preview: true,
-      });
+      const chatId = /^-?\d+$/.test(chat) ? chat : `@${chat}`;
+      if (imageUrl) {
+        // Фото с подписью. Если Telegram не примет фото — публикуем текстом.
+        try {
+          await tgCall("sendPhoto", { chat_id: chatId, photo: imageUrl, caption: text.slice(0, 1024) });
+        } catch {
+          await tgCall("sendMessage", { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true });
+        }
+      } else {
+        await tgCall("sendMessage", { chat_id: chatId, text: text.slice(0, 4000), disable_web_page_preview: true });
+      }
     } catch (e) {
       return { status: "failed", text, error: String(e) };
     }
