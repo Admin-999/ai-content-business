@@ -145,14 +145,9 @@
     if (em) em.textContent = accountEmail;
   }
 
-  (async function () {
-    if (!token()) return;
-    var res = await initTbank(plan);
-    if (res && res.test) {
-      var n = $("payTestNote");
-      if (n) n.classList.remove("hidden");
-    }
-  })();
+  // Раньше здесь платёж создавался автоматически при открытии страницы (чтобы
+  // показать пометку «тестовый режим»). На боевом терминале это плодило лишние
+  // заказы на каждый заход. Теперь платёж создаётся только по кнопке «Оплатить».
 
   checkReturn();
   updatePage();
