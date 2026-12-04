@@ -352,3 +352,12 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - `/api/generate` переведён на `generateTextAndImage`; поле `model` теперь метка пары (напр. `agnes-1:agnes-3.0-flash`), `image_url` — картинка той же пары. Если текст есть, а картинку никто не дал — отдаётся текст (клиент покажет резервный Pollinations); если и текста нет — резерв `llmComplete`.
   - Проверено вживую: три темы → все `agnes-1:agnes-3.0-flash`, картинки скачиваются 200 (1.19–1.64 МБ). Визуально «пчела летит к роботу» — пчела и робот, ровно по теме.
   - Деплой edge зелёный. Проверка типов Deno: новых ошибок нет (те же 5 старых). Тест-аккаунт `qa-pair-…@ai-content.local` — удаляется по запросу.
+- **04.12.2026 — автопостинг (Telegram + Instagram): посты с картинками, когда это уместно.**
+  - Причина: Telegram публиковал только текст (`sendMessage`), а Instagram всегда слал фирменную карточку с текстом, без живой иллюстрации.
+  - Парная генерация вынесена в переиспользуемое ядро: `generatePaired(pairs, prompt, wantImage, temperature)` + `buildGenPairs(textPrompt, imagePromptText, temperature)`. `generateTextAndImage` (кабинет) теперь просто собирает пары и делегирует ядру — поведение `/api/generate` не изменилось.
+  - Для каналов добавлена `generateChannelPost(prompt, wantImage, imagePromptText)`: текст пишется по `buildChannelPostPrompt`, а картинка — **тем же провайдером/ключом** по смыслу готового поста (`imagePrompt(ch.title, "post", текст)`). При `wantImage=false` картинки не генерируются вовсе.
+  - Уместность картинки определяет `postWantsImage(seq, platform)` по ракурсу поста (`AUTOPOST_ANGLES`): советы, подборки, кейсы, закулисье, анонсы, чек-листы — с картинкой; короткие вопросы и разборы мифов — текстом. Для Instagram картинка нужна всегда.
+  - Telegram: при наличии картинки — `sendPhoto` с подписью (текст ≤1024 симв.); если Telegram фото не примет — откат на `sendMessage`. Без картинки — как раньше, `sendMessage`.
+  - Instagram: если AI-картинка не получилась — рисуется прежняя фирменная карточка (`makeCardJpeg`), т.е. пост выходит всегда (Instagram не принимает пост без изображения).
+  - Обновлены подсказки: `frontend/instagram-setup.html` («нарисует картинку по теме, иначе — фирменная карточка») и `frontend/telegram-channel-setup.html` (bullet о картинках, когда тема выигрывает от визуала).
+  - Проверка типов Deno: новых ошибок нет (те же 5 старых). Деплой edge зелёный (smoke test ok). Коммит `a797769`.
