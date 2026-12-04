@@ -19,6 +19,8 @@ node_modules/
 # Локальные файлы с ключами (не коммитить)
 cf_keys.json
 *.keys.json
+*HANDOFF*.md
+*.keys.md
 
 # Служебное
 .DS_Store
