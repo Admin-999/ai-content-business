@@ -1,0 +1,50 @@
+name: Maintenance DB query
+
+# Служебный инструмент владельца: выполняет произвольный SQL через Supabase
+# Management API. Запускается ТОЛЬКО вручную (workflow_dispatch) и не
+# используется в обычной работе сайта. Токен берётся из секрета
+# SUPABASE_ACCESS_TOKEN, в логи значение не печатается.
+on:
+  workflow_dispatch:
+    inputs:
+      sql:
+        description: "SQL-запрос (можно несколько через ; )"
+        required: true
+        type: string
+
+jobs:
+  query:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run SQL
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          PROJECT_REF: yapnxwamxmyobnffdhvu
+          SQL_TEXT: ${{ inputs.sql }}
+        run: |
+          set -e
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+          sql = os.environ["SQL_TEXT"]
+          body = json.dumps({"query": sql}).encode("utf-8")
+          req = urllib.request.Request(
+              "https://api.supabase.com/v1/projects/%s/database/query" % os.environ["PROJECT_REF"],
+              data=body,
+              headers={
+                  "Authorization": "Bearer " + os.environ["SUPABASE_ACCESS_TOKEN"],
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=120) as r:
+                  print("HTTP", r.status)
+                  print(r.read().decode("utf-8", "replace"))
+          except urllib.error.HTTPError as e:
+              print("HTTP", e.code)
+              print(e.read().decode("utf-8", "replace"))
+              raise SystemExit(1)
+          except Exception as e:
+              print("ERROR", type(e).__name__, e)
+              raise SystemExit(1)
+          PY
