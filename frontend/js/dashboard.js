@@ -376,7 +376,7 @@ async function generateImage(e) {
   }
 }
 
-// --- Оплата: отдельная страница pay.html (СБП, выбор банка) ---
+// --- Оплата: отдельная страница pay.html (защищённая страница Т-Банка: карта или СБП) ---
 function openPay(plan) {
   const p = plan === "pro_plus" ? "pro_plus" : "pro";
   location.href = "pay.html?plan=" + p;
