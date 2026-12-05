@@ -4,7 +4,6 @@
 (function () {
   "use strict";
 
-  var cfg = window.PAY_CONFIG || {};
   var API = (window.APP_CONFIG && window.APP_CONFIG.API_URL) ||
     "https://yapnxwamxmyobnffdhvu.supabase.co/functions/v1/api";
   var PLANS = {
