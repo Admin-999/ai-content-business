@@ -145,8 +145,10 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
 | Админ-панель | ✅ Работает |
 | Контакты (e-mail, без телефона) | ✅ Обновлено |
 | Магазин Robokassa | ❌ Отказались, больше не используется |
-| Страница оплаты `pay.html` (СБП, локальный QR, запасной номер) | ✅ Готово; реальные ссылки не вставлены |
-| Реальная оплата | 🕓 Ждём ссылки СБП из Сбербанка; тариф активируется вручную |
+| Страница оплаты `pay.html` | ✅ Открывает защищённую страницу **Т-Банка** (карта или СБП) |
+| Реальная оплата (Т-Банк / Т-Касса) | ✅ Работает, активация автоматическая + самовосстановление |
+| Автопостинг (Telegram, Instagram, ВКонтакте) | ✅ Готово, задеплоено |
+| ИИ-боты (Telegram, Instagram Direct, ВКонтакте) | ✅ Готово, задеплоено |
 
 ---
 
@@ -392,3 +394,20 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
     - Живые проверки прода: `/api/health` → `{"status":"ok"}`; `POST /api/channels/vk` без авторизации → **401** (маршрут задеплоен; несуществующий путь даёт 404); на сайте `https://ai-kontet.ru/dashboard.html` есть чип `data-v="vk"`, поля `chVkToken`/`chVkGroup`, подсказка; `vk-setup.html` → **200**.
     - **E2E на свежем QA-аккаунте:** короткий ключ → 422 (валидация); длинный фейковый ключ → 422 с **реальным ответом ВК** `User authorization failed: invalid access_token (4) (код 5)` — значит сервер реально вызывает `groups.getById` и корректно оборачивает ошибку. QA-аккаунт удалён (Maintenance DB query: `remaining = 0`).
     - **Что осталось (только владельцу):** создать реальный ключ сообщества ВК, вставить в кабинете и нажать «Выложить сейчас» для проверки настоящей публикации. Секреты Supabase для ВК **не нужны** — ключ вводит сам пользователь в кабинете.
+
+- **06.12.2026 — ИИ-бот во ВКонтакте (Callback API) + переписан README. Задеплоено и проверено вживую.** Коммит `11eff98`.
+  - Третья платформа для ИИ-ботов рядом с Telegram и Instagram. Пользователь вводит **ключ доступа сообщества** (права «Управление сообществом» + «Сообщения сообщества»), наш сервер сам определяет сообщество по ключу и подключает к нему приём сообщений.
+  - **Маршрут создания** `POST /api/bots/vk`: проверяет имя/роль/знания, ключ (`vkCommunity` → `groups.getById`), сохраняет бота с `platform='vk'`, `vk_group_id`. **Активация** (`POST /api/bots/:id/activate`, платформа `vk`): получает код подтверждения (`groups.getCallbackConfirmationCode`), сохраняет его **до** добавления сервера, регистрирует наш вебхук (`groups.addCallbackServer` + `groups.setCallbackSettings`, событие `message_new`), помечает бота активным. Пауза/удаление снимают сервер (`groups.deleteCallbackServer`).
+  - **Вебхук** `POST /api/bots/vk-webhook/:id` (Callback API): формат `{ type, object, group_id, secret }`. На `confirmation` отдаём код; на каждое событие — `ok`; проверяем `secret`; отвечаем только на `message_new` от клиентов (не от сообщества). Ответ клиенту — `messages.send` **от имени сообщества**.
+  - **Быстрый ответ VK:** у Callback API короткий таймаут ожидания, поэтому подтверждаем приём сразу (`ok`), а генерацию ИИ и отправку считаем в фоне (`EdgeRuntime.waitUntil`, с фолбэком на обычное ожидание, если его нет) — иначе VK повторял бы события и клиент получал дубли.
+  - **Миграция:** ленивая `ensureBotVkColumns` → `ALTER TABLE bots ADD COLUMN IF NOT EXISTS vk_group_id TEXT` и `vk_confirm_code TEXT`. Эти колонки добавлены в `BOT_COLS`.
+  - **Фронтенд:** в форме ИИ-ботов чип **«ВКонтакте»**, поля «ключ доступа сообщества» и «адрес сообщества» (можно пусто), синяя подсказка со ссылкой; карточка бота показывает платформу «ВКонтакте» и корректный текст. Новая страница `frontend/vk-bots-setup.html` (сообщество → сообщения и бот-возможности → Работа с API → ключ с правами → кабинет → «Запустить»).
+  - **Тесты:** `tests/vk_bots_test.ts` (Deno) — 17 проверок: ядро VK для ботов (`vkConfirmationCode`/`vkCallbackServers`/`vkRegisterCallback`/`vkUnregisterCallback`/`vkSendMessage`) с подменённым `fetch` + «проводка» (маршруты, миграция, активация, пауза/удаление, быстрый ответ). Итого в `tests/` — **36 passed, 0 failed** (`deno test --allow-read tests/`).
+  - Проверки: `node --check` всех фронтенд-скриптов — чисто; `deno check index.ts` — новых ошибок нет (те же 5 старых `Uint8Array<ArrayBufferLike>`); все ID из `automation.js` присутствуют в `dashboard.html`.
+  - **README переписан** под реальный стек: вместо устаревших FastAPI/Render/Vercel/Gemini — Supabase Edge Function (один файл `index.ts`), GitHub Pages с доменом `ai-kontet.ru`, цепочка ИИ Agnes → Cloudflare → Pollinations, оплата Т-Банк, cron GitHub Actions. Отмечено, что каталог `backend/` — legacy и используется только cron-отчётом в раннере.
+  - **Деплой и живая проверка (06.12.2026):**
+    - Backend: workflow **Deploy backend (Supabase Edge Function)** → success (deploy HTTP 201 + smoke test `{"status":"ok"}`).
+    - Frontend: workflow **Deploy frontend (GitHub Pages)** сначала упал на `actions/deploy-pages` («Fetching artifact metadata failed… re-run at a later time» — сбой на стороне GitHub, артефакт загрузился). Перезапуск (`gh run rerun`) → **success**.
+    - Живой прод: `POST /api/bots/vk` без авторизации → **401**; неизвестный маршрут → 404 (маршрут задеплоен). На сайте `https://ai-kontet.ru/dashboard.html` есть `botVkFields`/`botVkToken`/`botVkGroup`/`botVkHint`, чип `data-v="vk"`, ссылка на инструкцию; `vk-bots-setup.html` → **200**.
+    - **E2E на свежем QA-аккаунте:** короткий ключ → 422 (валидация); длинный фейковый ключ → 422 с **реальным ответом ВК** `User authorization failed: invalid access_token (4) (код 5)` — сервер реально вызывает `groups.getById` и корректно оборачивает ошибку. Список ботов пуст. QA-аккаунт удалён (`Maintenance DB query` → `remaining = 0`).
+    - **Что осталось (только владельцу):** создать реальный ключ сообщества ВК с правами «Управление сообществом» и «Сообщения сообщества», включить в сообществе «Сообщения сообщества» и «Возможности ботов», вставить ключ в кабинете, создать бота и нажать «Запустить» — после этого бот ответит клиентам.
