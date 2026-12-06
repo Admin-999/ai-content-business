@@ -2698,6 +2698,62 @@ async function vkPostToWall(token: string, ownerId: string, message: string, att
   if (!resp || !resp.post_id) throw new VkError("ВКонтакте не подтвердил публикацию записи.");
   return { postId: String(resp.post_id) };
 }
+
+// --- ВКонтакте: Callback API для ботов-сообществ ----------------------------
+// Позволяет принимать сообщения клиентов и отвечать от имени сообщества.
+
+// Строка подтверждения адреса Callback API (со временем меняется — берём свежую).
+async function vkConfirmationCode(token: string, groupId: string): Promise<string> {
+  const r = await vkApi("groups.getCallbackConfirmationCode", { group_id: groupId }, token);
+  return r && r.code ? String(r.code) : "";
+}
+
+// Уже подключённые Callback-серверы сообщества.
+async function vkCallbackServers(token: string, groupId: string): Promise<{ server_id: number; url: string }[]> {
+  const r = await vkApi("groups.getCallbackServers", { group_id: groupId }, token);
+  return r && Array.isArray(r.items) ? r.items : [];
+}
+
+// Подключает наш адрес как Callback-сервер сообщества и включает событие
+// «новое сообщение». Возвращает server_id. Перед добавлением удаляет старый
+// сервер с тем же адресом (иначе VK вернёт ошибку лимита/дубликата).
+async function vkRegisterCallback(token: string, groupId: string, url: string, secret: string): Promise<string> {
+  for (const s of await vkCallbackServers(token, groupId)) {
+    if (s.url === url) {
+      try { await vkApi("groups.deleteCallbackServer", { group_id: groupId, server_id: s.server_id }, token); }
+      catch { /* уже удалён */ }
+    }
+  }
+  const added = await vkApi("groups.addCallbackServer",
+    { group_id: groupId, url, title: "AI Контент", secret_key: secret }, token);
+  const serverId = added && added.server_id ? String(added.server_id) : "";
+  if (!serverId) throw new VkError("ВКонтакте не вернул id Callback-сервера.");
+  await vkApi("groups.setCallbackSettings",
+    { group_id: groupId, server_id: serverId, api_version: VK_VERSION, message_new: 1 }, token);
+  return serverId;
+}
+
+// Отключает наш Callback-сервер (при паузе/удалении бота). Сбой не критичен.
+async function vkUnregisterCallback(token: string, groupId: string, url: string): Promise<void> {
+  try {
+    for (const s of await vkCallbackServers(token, groupId)) {
+      if (s.url === url) {
+        try { await vkApi("groups.deleteCallbackServer", { group_id: groupId, server_id: s.server_id }, token); }
+        catch { /* ignore */ }
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+// Отправляет сообщение клиенту от имени сообщества.
+// peerId — id диалога (для личных сообщений = id пользователя).
+async function vkSendMessage(token: string, peerId: string, message: string, randomId?: number): Promise<void> {
+  await vkApi("messages.send", {
+    peer_id: peerId,
+    message,
+    random_id: randomId ?? (Math.floor(Math.random() * 2147483647) + 1),
+  }, token);
+}
 // <<< VK-CORE-END
 
 // Ленивая миграция: колонка с id сообщества ВКонтакте. Создаётся один раз при
@@ -2715,6 +2771,23 @@ function ensureVkColumns(): Promise<unknown> {
     })();
   }
   return vkColumnsReady;
+}
+
+// Ленивая миграция ВК-колонок для ботов: id сообщества и строка подтверждения.
+let botVkColumnsReady: Promise<unknown> | null = null;
+function ensureBotVkColumns(): Promise<unknown> {
+  if (!botVkColumnsReady) {
+    botVkColumnsReady = (async () => {
+      try {
+        await sql`ALTER TABLE bots ADD COLUMN IF NOT EXISTS vk_group_id TEXT`;
+        await sql`ALTER TABLE bots ADD COLUMN IF NOT EXISTS vk_confirm_code TEXT`;
+      } catch (e) {
+        console.error("Не удалось добавить ВК-колонки к bots:", e);
+        botVkColumnsReady = null;
+      }
+    })();
+  }
+  return botVkColumnsReady;
 }
 
 // --- Каналы (Telegram + Instagram + ВКонтакте) ---
@@ -3508,15 +3581,16 @@ route("GET", /^\/api\/wb\/cards$/, async (ctx) => {
 });
 
 // ============================================================================
-// ИИ-боты (Telegram + Instagram Direct)
+// ИИ-боты (Telegram + Instagram Direct + ВКонтакте)
 // ============================================================================
 const BOT_COLS = `id, name, role, tone, knowledge, webhook_secret, active, replies_today,
-  stat_date, created_at, platform, ig_user_id, token_expires_at`;
+  stat_date, created_at, platform, ig_user_id, token_expires_at, vk_group_id, vk_confirm_code`;
 
 type BotRow = {
   id: string; name: string; role: string; tone: string; knowledge: string;
   webhook_secret: string; active: number; replies_today: number; stat_date: string | null;
   created_at: Date | null; platform: string | null; ig_user_id: string | null; token_expires_at: Date | null;
+  vk_group_id: string | null; vk_confirm_code: string | null;
 };
 
 type BotFull = BotRow & { bot_token: string };
@@ -3540,7 +3614,9 @@ function rowToBot(r: BotRow) {
 function botSystemPrompt(name: string, role: string, tone: string, knowledge: string, platform = "telegram"): string {
   const who = platform === "instagram"
     ? `ИИ-помощник в Direct Instagram «${name}» малого бизнеса`
-    : `Telegram-бот «${name}» малого бизнеса`;
+    : platform === "vk"
+      ? `ИИ-помощник в сообщениях сообщества ВКонтакте «${name}» малого бизнеса`
+      : `Telegram-бот «${name}» малого бизнеса`;
   return `Ты — ${who}. Твоя роль: ${role}.\n` +
     `Тон общения: ${tone}.\n` +
     `Знания о бизнесе, товарах и ценах: ${knowledge}\n` +
@@ -3633,9 +3709,46 @@ route("POST", /^\/api\/bots\/instagram$/, async (ctx) => {
   return json({ id: bid, ig_username: profile.username, active: false, status: "created" });
 });
 
+route("POST", /^\/api\/bots\/vk$/, async (ctx) => {
+  const user = await currentUser(ctx.req);
+  if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  const body = await ctx.req.json().catch(() => ({}));
+  const name = String(body.name || "").trim();
+  const role = String(body.role || "").trim();
+  const tone = String(body.tone || "дружелюбный");
+  const knowledge = String(body.knowledge || "").trim();
+  const accessToken = String(body.access_token || "").trim();
+  const groupHint = String(body.group || "").trim();
+  if (name.length < 2) return fail(422, "Введите имя бота.");
+  if (role.length < 2) return fail(422, "Выберите или напишите роль бота.");
+  if (knowledge.length < 10) return fail(422, "Расскажите боту о бизнесе: минимум 10 символов.");
+  if (accessToken.length < 30) return fail(422, "Вставьте ключ доступа сообщества ВКонтакте (он длинный, начинается с vk1.a…).");
+
+  await ensureBotVkColumns();
+  let community: { id: string; name: string; screen_name: string };
+  try {
+    community = await vkCommunity(accessToken, groupHint);
+  } catch (e) {
+    return fail(422, `Не удалось активировать ключ: ${e} Нужен ключ сообщества с правом «Управление сообществом»; включите в настройках сообщества «Сообщения сообщества».`);
+  }
+  const bid = uuid();
+  await sql`INSERT INTO bots (id, user_id, name, role, tone, knowledge, bot_token, webhook_secret,
+              active, replies_today, stat_date, created_at, platform, vk_group_id)
+            VALUES (${bid}, ${user.id}, ${name}, ${role}, ${tone}, ${knowledge}, ${accessToken},
+              ${uuid().replace(/-/g, "")}, 0, 0, NULL, ${now()}, 'vk', ${community.id})`;
+  return json({
+    id: bid,
+    vk_group_id: community.id,
+    vk_username: community.screen_name || community.name,
+    active: false,
+    status: "created",
+  });
+});
+
 route("GET", /^\/api\/bots$/, async (ctx) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  await ensureBotVkColumns();
   const rows = await sql<BotRow[]>`
     SELECT ${sql.unsafe(BOT_COLS)} FROM bots WHERE user_id = ${user.id} ORDER BY created_at DESC`;
   return json({ bots: rows.map(rowToBot) });
@@ -3645,14 +3758,35 @@ route("POST", /^\/api\/bots\/([^/]+)\/activate$/, async (ctx, m) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
   const bid = m[1];
+  await ensureBotVkColumns();
   const rows = await sql<{
     bot_token: string; active: number; platform: string | null;
     app_id: string | null; app_secret: string | null; webhook_secret: string;
-  }[]>`SELECT bot_token, active, platform, app_id, app_secret, webhook_secret FROM bots
+    vk_group_id: string | null;
+  }[]>`SELECT bot_token, active, platform, app_id, app_secret, webhook_secret, vk_group_id FROM bots
     WHERE id = ${bid} AND user_id = ${user.id} LIMIT 1`;
   if (!rows.length) return fail(404, "Бот не найден.");
   const r = rows[0];
   if (r.active) return json({ id: bid, active: true, status: "already_active" });
+
+  if ((r.platform || "telegram") === "vk") {
+    const url = `${BACKEND_URL}/api/bots/vk-webhook/${bid}`;
+    let code = "";
+    try {
+      code = await vkConfirmationCode(r.bot_token, r.vk_group_id || "");
+    } catch (e) {
+      return fail(422, `Не удалось получить код подтверждения ВКонтакте: ${e} Проверьте, что у ключа есть право «Управление сообществом».`);
+    }
+    // Код сохраняем ДО добавления сервера: VK сразу шлёт запрос confirmation на наш адрес.
+    await sql`UPDATE bots SET vk_confirm_code = ${code} WHERE id = ${bid}`;
+    try {
+      await vkRegisterCallback(r.bot_token, r.vk_group_id || "", url, r.webhook_secret);
+    } catch (e) {
+      return fail(502, `ВКонтакте не принял Callback-сервер: ${e} Проверьте, что включены «Сообщения сообщества» и «Возможности ботов».`);
+    }
+    await sql`UPDATE bots SET active = 1 WHERE id = ${bid}`;
+    return json({ id: bid, active: true, status: "activated" });
+  }
 
   if ((r.platform || "telegram") === "instagram") {
     const callback = `${BACKEND_URL}/api/bots/ig-webhook/${bid}`;
@@ -3686,14 +3820,17 @@ route("POST", /^\/api\/bots\/([^/]+)\/pause$/, async (ctx, m) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
   const bid = m[1];
-  const rows = await sql<{ bot_token: string; platform: string | null; active: number }[]>`
-    SELECT bot_token, platform, active FROM bots WHERE id = ${bid} AND user_id = ${user.id} LIMIT 1`;
+  const rows = await sql<{ bot_token: string; platform: string | null; active: number; vk_group_id: string | null }[]>`
+    SELECT bot_token, platform, active, vk_group_id FROM bots WHERE id = ${bid} AND user_id = ${user.id} LIMIT 1`;
   if (!rows.length) return fail(404, "Бот не найден.");
   const r = rows[0];
   if ((r.platform || "telegram") === "telegram" && r.active) {
     try {
       await tgApi(r.bot_token, "deleteWebhook");
     } catch { /* webhook уже снят */ }
+  }
+  if ((r.platform || "telegram") === "vk" && r.active) {
+    await vkUnregisterCallback(r.bot_token, r.vk_group_id || "", `${BACKEND_URL}/api/bots/vk-webhook/${bid}`);
   }
   // Instagram: подписка приложения остаётся, но бот со active=0 игнорирует сообщения.
   await sql`UPDATE bots SET active = 0 WHERE id = ${bid}`;
@@ -3704,14 +3841,17 @@ route("DELETE", /^\/api\/bots\/([^/]+)$/, async (ctx, m) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
   const bid = m[1];
-  const rows = await sql<{ bot_token: string; platform: string | null; active: number }[]>`
-    SELECT bot_token, platform, active FROM bots WHERE id = ${bid} AND user_id = ${user.id} LIMIT 1`;
+  const rows = await sql<{ bot_token: string; platform: string | null; active: number; vk_group_id: string | null }[]>`
+    SELECT bot_token, platform, active, vk_group_id FROM bots WHERE id = ${bid} AND user_id = ${user.id} LIMIT 1`;
   if (!rows.length) return fail(404, "Бот не найден.");
   const r = rows[0];
   if ((r.platform || "telegram") === "telegram" && r.active) {
     try {
       await tgApi(r.bot_token, "deleteWebhook");
     } catch { /* webhook уже снят */ }
+  }
+  if ((r.platform || "telegram") === "vk" && r.active) {
+    await vkUnregisterCallback(r.bot_token, r.vk_group_id || "", `${BACKEND_URL}/api/bots/vk-webhook/${bid}`);
   }
   await sql`DELETE FROM bots WHERE id = ${bid}`;
   return json({ status: "deleted" });
@@ -3720,6 +3860,7 @@ route("DELETE", /^\/api\/bots\/([^/]+)$/, async (ctx, m) => {
 // --- Webhook Telegram ---
 route("POST", /^\/api\/bot-webhook\/([^/]+)$/, async (ctx, m) => {
   const bid = m[1];
+  await ensureBotVkColumns();
   const secret = ctx.req.headers.get("x-telegram-bot-api-secret-token") || "";
   const rows = await sql<BotFull[]>`
     SELECT ${sql.unsafe(BOT_COLS)}, bot_token FROM bots WHERE id = ${bid} LIMIT 1`;
@@ -3796,6 +3937,7 @@ route("GET", /^\/api\/bots\/ig-webhook\/([^/]+)$/, async (ctx, m) => {
 
 route("POST", /^\/api\/bots\/ig-webhook\/([^/]+)$/, async (ctx, m) => {
   const bid = m[1];
+  await ensureBotVkColumns();
   const rows = await sql<BotFull[]>`
     SELECT ${sql.unsafe(BOT_COLS)}, bot_token FROM bots WHERE id = ${bid} LIMIT 1`;
   if (!rows.length) return fail(403, "Недействительный webhook.");
@@ -3842,6 +3984,85 @@ route("POST", /^\/api\/bots\/ig-webhook\/([^/]+)$/, async (ctx, m) => {
     replies += 1;
   }
   return json({ ok: true });
+});
+
+// --- Webhook ВКонтакте (Callback API) ---
+// VK шлёт события на этот адрес. Формат: { type, object, group_id, secret }.
+// На каждое событие отвечаем строкой "ok" (200); на confirmation — кодом.
+// Токен сообщества и его id хранятся в записи бота.
+route("POST", /^\/api\/bots\/vk-webhook\/([^/]+)$/, async (ctx, m) => {
+  const bid = m[1];
+  const okText = () => new Response("ok", { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  await ensureBotVkColumns();
+  const rows = await sql<BotFull[]>`
+    SELECT ${sql.unsafe(BOT_COLS)}, bot_token FROM bots WHERE id = ${bid} LIMIT 1`;
+  if (!rows.length) return new Response("not found", { status: 404 });
+  const bot = rows[0];
+  const payload = await ctx.req.json().catch(() => ({}));
+  const type = String(payload.type || "");
+
+  // Подтверждение адреса сервера: возвращаем актуальный код подтверждения.
+  if (type === "confirmation") {
+    let code = bot.vk_confirm_code || "";
+    try {
+      const fresh = await vkConfirmationCode(bot.bot_token, bot.vk_group_id || "");
+      if (fresh) code = fresh;
+    } catch { /* используем сохранённый код */ }
+    return new Response(code, { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } });
+  }
+
+  // Проверка секретного ключа: VK передаёт его полем secret.
+  if (bot.webhook_secret && payload.secret !== bot.webhook_secret) {
+    return fail(403, "Недействительный webhook.");
+  }
+  if (!bot.active || (bot.platform || "telegram") !== "vk" || type !== "message_new") {
+    return okText();
+  }
+
+  const obj = payload.object || {};
+  const message = obj.message || obj;
+  const fromId = String(message.from_id || obj.from_id || "");
+  let text = String(message.text || message.body || obj.body || "").trim();
+  // Игнорируем исходящие и сообщения самого сообщества (from_id < 0).
+  if (!fromId || fromId.startsWith("-")) return okText();
+  if (!text || text === "/start" || /^начать$/i.test(text)) text = "здравствуйте, расскажите о себе";
+
+  const stat = botStat(bot.stat_date, bot.replies_today);
+  if (stat.reset) {
+    await sql`UPDATE bots SET replies_today = 0, stat_date = ${stat.statDate} WHERE id = ${bid}`;
+  }
+
+  // У Callback API ВКонтакте короткий таймаут ожидания ответа, а генерация ИИ
+  // может занять дольше. Поэтому подтверждаем приём сразу («ok»), а ответ
+  // считаем и отправляем в фоне (EdgeRuntime.waitUntil, если он доступен).
+  const process = (async () => {
+    if (stat.replies >= BOT_DAILY_REPLY_LIMIT) {
+      try {
+        await vkSendMessage(bot.bot_token, fromId, "Сегодня я уже ответил на много вопросов и отдыхаю. Пожалуйста, напишите завтра.");
+      } catch { /* ignore */ }
+      return;
+    }
+    let answer: string;
+    try {
+      [answer] = await chatText(botSystemPrompt(bot.name, bot.role, bot.tone, bot.knowledge, "vk"), text);
+    } catch {
+      answer = "Извините, я временно перегружен. Напишите, пожалуйста, через пару минут.";
+    }
+    try {
+      await vkSendMessage(bot.bot_token, fromId, answer.slice(0, 4000));
+    } catch {
+      return;
+    }
+    await sql`UPDATE bots SET replies_today = replies_today + 1 WHERE id = ${bid}`;
+  })();
+
+  const rt = (globalThis as any).EdgeRuntime;
+  if (rt && typeof rt.waitUntil === "function") {
+    rt.waitUntil(process);
+    return okText();
+  }
+  await process;
+  return okText();
 });
 
 // ============================================================================

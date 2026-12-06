@@ -386,12 +386,19 @@
           <a href="instagram-setup.html#bots" target="_blank" class="font-semibold text-fuchsia-300 underline hover:text-fuchsia-200">Пошаговая инструкция →</a>
         </div>
 
+        <div id="botVkHint" class="hidden rounded-xl border border-blue-500/30 bg-blue-500/10 p-3 text-sm text-blue-100">
+          Бот отвечает клиентам в <b>сообщениях сообщества ВКонтакте</b>. Нужен ключ доступа сообщества
+          (право «Управление сообществом»); включите в настройках сообщества «Сообщения сообщества» и «Возможности ботов».
+          <a href="vk-bots-setup.html" target="_blank" class="font-semibold text-blue-300 underline hover:text-blue-200">Пошаговая инструкция →</a>
+        </div>
+
         <form id="botForm" class="mt-4 space-y-4">
           <div>
             <span class="mb-1 block text-sm font-medium text-slate-300">Где отвечает бот</span>
             <div id="botPlatformChips" class="flex flex-wrap gap-2">
               <button type="button" class="chip active" data-v="telegram">Telegram</button>
               <button type="button" class="chip" data-v="instagram">Instagram Direct</button>
+              <button type="button" class="chip" data-v="vk">ВКонтакте</button>
             </div>
             <input type="hidden" id="botPlatform" value="telegram">
           </div>
@@ -443,6 +450,17 @@
                 <label for="botIgSecret" class="mb-1 block text-sm font-medium text-slate-300">App Secret</label>
                 <input id="botIgSecret" type="password" class="field" maxlength="128" autocomplete="off" placeholder="32 символа">
               </div>
+            </div>
+          </div>
+          <div id="botVkFields" class="hidden space-y-3 rounded-xl border border-blue-500/30 bg-slate-950/40 p-4">
+            <div>
+              <label for="botVkToken" class="mb-1 block text-sm font-medium text-slate-300">Ключ доступа сообщества ВКонтакте</label>
+              <input id="botVkToken" class="field font-mono text-xs" maxlength="600" autocomplete="off" placeholder="vk1.a…">
+            </div>
+            <div>
+              <label for="botVkGroup" class="mb-1 block text-sm font-medium text-slate-300">Адрес сообщества <span class="text-slate-500">(необязательно)</span></label>
+              <input id="botVkGroup" class="field" maxlength="100" autocomplete="off" placeholder="my_shop или ссылка на сообщество">
+              <p class="mt-1 text-xs text-slate-400">Если оставить пусто, сообщество определится само по ключу.</p>
             </div>
           </div>
           <div>

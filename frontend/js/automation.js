@@ -771,15 +771,20 @@ function isServerAiDown(err) {
     botPlatformChips.forEach((c) => c.classList.toggle("active", c.dataset.v === name));
     $("botPlatform").value = name;
     const isIg = name === "instagram";
+    const isVk = name === "vk";
+    const isTg = !isIg && !isVk;
     $("botIgFields").classList.toggle("hidden", !isIg);
-    $("botTgTokenField").classList.toggle("hidden", isIg);
+    $("botVkFields").classList.toggle("hidden", !isVk);
+    $("botTgTokenField").classList.toggle("hidden", !isTg);
     $("botIgHint").classList.toggle("hidden", !isIg);
-    $("botTgHint").classList.toggle("hidden", isIg);
+    $("botVkHint").classList.toggle("hidden", !isVk);
+    $("botTgHint").classList.toggle("hidden", !isTg);
   }
   botPlatformChips.forEach((chip) => chip.addEventListener("click", () => selectBotPlatform(chip.dataset.v)));
 
   function botCard(bot) {
     const isIg = bot.platform === "instagram";
+    const isVk = bot.platform === "vk";
     const card = document.createElement("div");
     card.className = "rounded-xl border border-white/10 bg-slate-950/60 p-4";
 
@@ -791,8 +796,10 @@ function isServerAiDown(err) {
     const plat = document.createElement("span");
     plat.className = isIg
       ? "rounded-full bg-fuchsia-500/15 px-2.5 py-0.5 text-xs font-semibold text-fuchsia-300"
-      : "rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-semibold text-sky-300";
-    plat.textContent = isIg ? "Instagram Direct" : "Telegram";
+      : isVk
+        ? "rounded-full bg-blue-500/15 px-2.5 py-0.5 text-xs font-semibold text-blue-300"
+        : "rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-semibold text-sky-300";
+    plat.textContent = isIg ? "Instagram Direct" : isVk ? "ВКонтакте" : "Telegram";
     const badge = document.createElement("span");
     badge.className = bot.active
       ? "rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-300"
@@ -804,15 +811,12 @@ function isServerAiDown(err) {
     meta.className = "mt-1 text-xs text-slate-400";
     meta.textContent = "Роль: " + bot.role + " · тон: " + bot.tone + " · ответов сегодня: " + (bot.replies_today || 0);
 
+    const where = isIg ? "в Direct Instagram" : isVk ? "в сообщениях сообщества ВКонтакте" : "в Telegram";
     const hint = document.createElement("p");
     hint.className = "mt-1 text-xs " + (bot.active ? "text-emerald-400/80" : "text-slate-500");
     hint.textContent = bot.active
-      ? isIg
-        ? "Бот работает: отвечает клиентам в Direct Instagram круглосуточно."
-        : "Бот работает: клики, вопросы и заявки принимает в Telegram круглосуточно."
-      : isIg
-        ? "Нажмите «Запустить» — и бот начнёт отвечать клиентам в Direct Instagram."
-        : "Нажмите «Запустить» — и бот начнёт отвечать клиентам в Telegram.";
+      ? `Бот работает: отвечает клиентам ${where} круглосуточно.`
+      : `Нажмите «Запустить» — и бот начнёт отвечать клиентам ${where}.`;
 
     const actions = document.createElement("div");
     actions.className = "mt-3 flex flex-wrap gap-2";
@@ -873,6 +877,16 @@ function isServerAiDown(err) {
         await api("/api/bots/instagram", {
           method: "POST",
           body: { name, role, tone, knowledge, access_token, app_id, app_secret },
+        });
+        toast("Бот создан! Теперь нажмите «Запустить» в списке ниже.", "success");
+      } else if (platform === "vk") {
+        const access_token = $("botVkToken").value.trim();
+        const group = $("botVkGroup").value.trim();
+        if (access_token.length < 30) return toast("Вставьте ключ доступа сообщества ВКонтакте (он длинный, начинается с vk1.a…).", "error");
+        btn.innerHTML = '<span class="spinner"></span>Проверяем сообщество…';
+        await api("/api/bots/vk", {
+          method: "POST",
+          body: { name, role, tone, knowledge, access_token, group },
         });
         toast("Бот создан! Теперь нажмите «Запустить» в списке ниже.", "success");
       } else {
