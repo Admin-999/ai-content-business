@@ -53,7 +53,7 @@ function sliceVkCore(src: string): string {
 
 const CORE = sliceVkCore(SRC);
 const coreModuleSrc = CORE +
-  "\nexport { vkApi, vkConfirmationCode, vkCallbackServers, vkRegisterCallback, vkUnregisterCallback, vkSendMessage, VkError, VK_VERSION };";
+  "\nexport { vkApi, vkConfirmationCode, vkCallbackServers, vkRegisterCallback, vkUnregisterCallback, vkSendMessage, vkSetCommunitySettings, VkError, VK_VERSION };";
 const vk: any = await import("data:text/typescript," + encodeURIComponent(coreModuleSrc));
 
 // --- Мок fetch --------------------------------------------------------------
@@ -204,6 +204,26 @@ Deno.test("vkSendMessage: явный random_id используется как �
 });
 
 // ============================================================================
+// 5b. vkSetCommunitySettings (включаем «Сообщения сообщества» и «Возможности ботов»)
+// ============================================================================
+Deno.test("vkSetCommunitySettings: включает сообщения и возможности ботов", OPTS, async () => {
+  installFetch((url) => {
+    assertIncludes(url, "groups.setSettings", "метод");
+    return json({ response: 1 });
+  });
+  await vk.vkSetCommunitySettings("t", "123");
+  const form = parseForm(calls[0].body);
+  assertEquals(form.group_id, "123", "group_id");
+  assertEquals(form.messages, "1", "«Сообщения сообщества» включены");
+  assertEquals(form.bots_capabilities, "1", "«Возможности ботов» включены");
+});
+
+Deno.test("vkSetCommunitySettings: ошибка VK пробрасывается (её ловит вызывающий)", OPTS, async () => {
+  installFetch(() => json({ error: { error_code: 15, error_msg: "Access denied" } }));
+  await assertRejects(() => vk.vkSetCommunitySettings("t", "123"), "Access denied");
+});
+
+// ============================================================================
 // 6. «Проводка» в edge-функции (регрессия: не потерять при будущих правках)
 // ============================================================================
 Deno.test("index.ts: есть маршрут создания ВК-бота", OPTS, () => {
@@ -216,6 +236,15 @@ Deno.test("index.ts: ВК-бот активируется регистрацие
   assertIncludes(SRC, "vkConfirmationCode(", "получение кода подтверждения");
   assertIncludes(SRC, "vkRegisterCallback(", "регистрация Callback-сервера");
   assertIncludes(SRC, "/api/bots/vk-webhook/", "адрес вебхука");
+});
+
+Deno.test("index.ts: при запуске бота включаем сообщения и возможности ботов", OPTS, () => {
+  assertIncludes(SRC, "vkSetCommunitySettings(", "вызов включения настроек");
+  assertIncludes(SRC, "groups.setSettings", "метод установки настроек сообщества");
+  // Вызывается на активации — до регистрации Callback-сервера.
+  const setIdx = SRC.indexOf("vkSetCommunitySettings(r.bot_token");
+  const regIdx = SRC.indexOf("vkRegisterCallback(r.bot_token");
+  assert(setIdx > 0 && regIdx > 0 && setIdx < regIdx, "настройки включаются до регистрации Callback");
 });
 
 Deno.test("index.ts: есть вебхук ВКонтакте и ответ на confirmation", OPTS, () => {

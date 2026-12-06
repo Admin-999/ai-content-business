@@ -2815,6 +2815,20 @@ async function vkAdminCommunities(
     photo: String(g.photo_100 || ""),
   }));
 }
+
+// Включает у сообщества «Сообщения сообщества» и «Возможности ботов» — так клиенты
+// могут написать сообществу, а бот — ответить. Раньше это приходилось включать
+// вручную в настройках ВКонтакте; теперь делаем сами при «Запустить».
+// Сбой не критичен: возможно, настройки уже включены или у ключа нет права
+// «Управление сообществом» — тогда понятная ошибка всплывёт при регистрации
+// Callback-сервера ниже.
+async function vkSetCommunitySettings(token: string, groupId: string): Promise<void> {
+  await vkApi("groups.setSettings", {
+    group_id: groupId,
+    messages: 1,
+    bots_capabilities: 1,
+  }, token);
+}
 // <<< VK-CORE-END
 
 // Ленивая миграция: колонка с id сообщества ВКонтакте. Создаётся один раз при
@@ -3825,7 +3839,7 @@ route("POST", /^\/api\/bots\/vk$/, async (ctx) => {
   try {
     community = await vkCommunity(accessToken, groupHint);
   } catch (e) {
-    return fail(422, `Не удалось активировать ключ: ${e} Нужен ключ сообщества с правом «Управление сообществом»; включите в настройках сообщества «Сообщения сообщества».`);
+    return fail(422, `Не удалось активировать ключ: ${e} Нужен ключ сообщества с правами «Управление сообществом» и «Сообщения сообщества». «Сообщения сообщества» и «Возможности ботов» мы включим сами при запуске бота.`);
   }
   const bid = uuid();
   await sql`INSERT INTO bots (id, user_id, name, role, tone, knowledge, bot_token, webhook_secret,
@@ -3867,18 +3881,22 @@ route("POST", /^\/api\/bots\/([^/]+)\/activate$/, async (ctx, m) => {
 
   if ((r.platform || "telegram") === "vk") {
     const url = `${BACKEND_URL}/api/bots/vk-webhook/${bid}`;
+    const groupId = r.vk_group_id || "";
+    // Сами включаем «Сообщения сообщества» и «Возможности ботов» — пользователю
+    // не нужно искать эти галочки в настройках ВКонтакте. Сбой не критичен.
+    try { await vkSetCommunitySettings(r.bot_token, groupId); } catch { /* уже включено / включим позже */ }
     let code = "";
     try {
-      code = await vkConfirmationCode(r.bot_token, r.vk_group_id || "");
+      code = await vkConfirmationCode(r.bot_token, groupId);
     } catch (e) {
       return fail(422, `Не удалось получить код подтверждения ВКонтакте: ${e} Проверьте, что у ключа есть право «Управление сообществом».`);
     }
     // Код сохраняем ДО добавления сервера: VK сразу шлёт запрос confirmation на наш адрес.
     await sql`UPDATE bots SET vk_confirm_code = ${code} WHERE id = ${bid}`;
     try {
-      await vkRegisterCallback(r.bot_token, r.vk_group_id || "", url, r.webhook_secret);
+      await vkRegisterCallback(r.bot_token, groupId, url, r.webhook_secret);
     } catch (e) {
-      return fail(502, `ВКонтакте не принял Callback-сервер: ${e} Проверьте, что включены «Сообщения сообщества» и «Возможности ботов».`);
+      return fail(502, `ВКонтакте не принял Callback-сервер: ${e} Проверьте, что у ключа есть права «Управление сообществом» и «Сообщения сообщества».`);
     }
     await sql`UPDATE bots SET active = 1 WHERE id = ${bid}`;
     return json({ id: bid, active: true, status: "activated" });
