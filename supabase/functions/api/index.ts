@@ -3,8 +3,9 @@
 //
 // Заменяет Python-backend (FastAPI) для личного кабинета: вход/регистрация,
 // лимиты тарифа, серверная история, генерация текста, управление каналами
-// (Telegram + Instagram + ВКонтакте), карточками маркетплейсов (Wildberries, Ozon,
-// AliExpress, Яндекс Маркет) и ИИ-ботами (Telegram + Instagram Direct).
+// (Telegram + Instagram + ВКонтакте, в т.ч. вход через ВК по OAuth), карточками
+// маркетплейсов (Wildberries, Ozon, AliExpress, Яндекс Маркет) и ИИ-ботами
+// (Telegram + Instagram Direct + ВКонтакте).
 //
 // Работает в той же базе Supabase (таблицы users/generations/channels/...),
 // поэтому Python-backend и эта функция полностью совместимы.
@@ -113,6 +114,17 @@ const TBANK_TERMINAL_KEY = (Deno.env.get("TBANK_TERMINAL_KEY") || "").trim();
 const TBANK_PASSWORD = (Deno.env.get("TBANK_PASSWORD") || "").trim();
 const TBANK_API_URL = (Deno.env.get("TBANK_API_URL") || "https://securepay.tinkoff.ru/v2").replace(/\/+$/, "");
 const SITE_URL = (Deno.env.get("SITE_URL") || "https://ai-kontet.ru").replace(/\/+$/, "");
+
+// --- ВКонтакте: OAuth («Войти через ВКонтакте») ------------------------------
+// Позволяет пользователю подключить своё сообщество в пару кликов, не копируя
+// ключ вручную. Требуется один раз создать приложение ВКонтакте и задать его
+// id и защищённый ключ как секреты функции: VK_APP_ID и VK_APP_SECRET.
+// Пока они не заданы, вход через ВК выключен и работает ручной ввод ключа.
+const VK_APP_ID = (Deno.env.get("VK_APP_ID") || "").trim();
+const VK_APP_SECRET = (Deno.env.get("VK_APP_SECRET") || "").trim();
+const VK_OAUTH_REDIRECT = (Deno.env.get("VK_OAUTH_REDIRECT") || `${SITE_URL}/vk-oauth.html`).trim();
+const VK_OAUTH_SCOPE = (Deno.env.get("VK_OAUTH_SCOPE") || "wall,groups,photos,offline").trim();
+const VK_OAUTH_ENABLED = !!(VK_APP_ID && VK_APP_SECRET);
 const TBANK_ENABLED = !!(TBANK_TERMINAL_KEY && TBANK_PASSWORD);
 
 // API Т-Банка подписан российским УЦ («Russian Trusted Root/Sub CA»), которого
@@ -2754,6 +2766,55 @@ async function vkSendMessage(token: string, peerId: string, message: string, ran
     random_id: randomId ?? (Math.floor(Math.random() * 2147483647) + 1),
   }, token);
 }
+
+// --- ВКонтакте: OAuth («Войти через ВКонтакте») ------------------------------
+// Обмен кода авторизации на токен пользователя (authorization code flow).
+// id/secret приложения передаются аргументами (секреты VK_APP_ID / VK_APP_SECRET).
+async function vkExchangeCode(
+  code: string,
+  appId: string,
+  appSecret: string,
+  redirectUri: string,
+): Promise<{ access_token: string; user_id: string; expires_in: number }> {
+  const qs = new URLSearchParams({
+    client_id: appId,
+    client_secret: appSecret,
+    redirect_uri: redirectUri,
+    code,
+  });
+  let resp: Response;
+  try {
+    resp = await fetch("https://oauth.vk.com/access_token?" + qs.toString());
+  } catch (e) {
+    throw new VkError("ВКонтакте недоступен: " + e);
+  }
+  const data = await resp.json().catch(() => null);
+  if (!data || !data.access_token) {
+    const why = data && (data.error_description || data.error)
+      ? String(data.error_description || ("код " + data.error))
+      : "не удалось войти";
+    throw new VkError("ВКонтакте: " + why);
+  }
+  return {
+    access_token: String(data.access_token),
+    user_id: String(data.user_id || ""),
+    expires_in: Number(data.expires_in || 0),
+  };
+}
+
+// Сообщества, где пользователь — администратор (для выбора при подключении).
+async function vkAdminCommunities(
+  token: string,
+): Promise<{ id: string; name: string; screen_name: string; photo: string }[]> {
+  const r = await vkApi("groups.get", { filter: "admin", extended: 1, fields: "photo_100", count: 100 }, token);
+  const items = r && Array.isArray(r.items) ? r.items : [];
+  return items.map((g: any) => ({
+    id: String(g.id),
+    name: String(g.name || ""),
+    screen_name: String(g.screen_name || ""),
+    photo: String(g.photo_100 || ""),
+  }));
+}
 // <<< VK-CORE-END
 
 // Ленивая миграция: колонка с id сообщества ВКонтакте. Создаётся один раз при
@@ -2924,6 +2985,41 @@ route("POST", /^\/api\/channels\/vk$/, async (ctx) => {
             VALUES (${cid}, ${user.id}, ${title}, ${description}, '', ${handle},
               ${tone}, ${interval}, 1, NULL, ${now()}, 'vk', ${accessToken}, ${community.id})`;
   return json({ id: cid, status: "created", vk_group_id: community.id, vk_username: handle });
+});
+
+// Публичная настройка входа через ВКонтакте (app_id не секрет — он и так виден в
+// адресе авторизации). redirect_uri совпадает с доверенным адресом в приложении ВК.
+route("GET", /^\/api\/vk\/oauth$/, async () =>
+  json({
+    enabled: VK_OAUTH_ENABLED,
+    app_id: VK_APP_ID,
+    redirect_uri: VK_OAUTH_REDIRECT,
+    scope: VK_OAUTH_SCOPE,
+  }));
+
+// Обмен кода авторизации ВК: возвращает список сообществ, где пользователь админ.
+route("POST", /^\/api\/vk\/oauth\/exchange$/, async (ctx) => {
+  const user = await currentUser(ctx.req);
+  if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  if (!VK_OAUTH_ENABLED) return fail(503, "Вход через ВКонтакте пока не настроен — введите ключ сообщества вручную.");
+  const body = await ctx.req.json().catch(() => ({}));
+  const code = String(body.code || "").trim();
+  if (!code) return fail(422, "ВКонтакте не вернул код авторизации. Попробуйте войти ещё раз.");
+  let tok: { access_token: string; user_id: string; expires_in: number };
+  try {
+    tok = await vkExchangeCode(code, VK_APP_ID, VK_APP_SECRET, VK_OAUTH_REDIRECT);
+  } catch (e) {
+    return fail(422, `${e} Попробуйте войти ещё раз.`);
+  }
+  let groups: { id: string; name: string; screen_name: string; photo: string }[];
+  try {
+    groups = await vkAdminCommunities(tok.access_token);
+  } catch (e) {
+    return fail(422,
+      `Не удалось получить список сообществ: ${e} ` +
+      "Проверьте, что в настройках приложения ВКонтакте выдано право «Управление сообществом».");
+  }
+  return json({ access_token: tok.access_token, user_id: tok.user_id, expires_in: tok.expires_in, groups });
 });
 
 route("POST", /^\/api\/channels$/, async (ctx) => {

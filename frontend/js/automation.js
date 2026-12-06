@@ -189,6 +189,58 @@ function isServerAiDown(err) {
   }
   platformChips.forEach((chip) => chip.addEventListener("click", () => selectPlatform(chip.dataset.v)));
 
+  // ===== ВКонтакте: вход через OAuth (если настроен на сервере) =====
+  // Позволяет подключить сообщество в пару кликов — без копирования ключа.
+  let vkOauth = { enabled: false, app_id: "", redirect_uri: "", scope: "wall,groups,photos,offline" };
+  async function loadVkOauth() {
+    try {
+      const cfg = await api("/api/vk/oauth", { auth: false });
+      if (cfg && cfg.enabled) {
+        vkOauth = cfg;
+        const box = $("vkOauthBox");
+        if (box) box.classList.remove("hidden");
+        const div = $("vkManualDivider");
+        if (div) div.classList.remove("hidden");
+      }
+    } catch (e) { /* вход через ВК недоступен — остаётся ручной ввод ключа */ }
+  }
+  loadVkOauth();
+
+  if ($("chVkLogin")) {
+    $("chVkLogin").addEventListener("click", () => {
+      if (!vkOauth.enabled) return;
+      const title = $("chTitle").value.trim();
+      const description = $("chDesc").value.trim();
+      if (title.length < 2) return toast("Введите название сообщества (поле «Название») — оно понадобится после входа.", "error");
+      if (description.length < 10) return toast("Опишите сообщество подробнее: минимум 10 символов.", "error");
+      const draft = {
+        title,
+        description,
+        tone: $("chTone").value,
+        interval_hours: parseInt($("chInterval").value, 10),
+      };
+      try { sessionStorage.setItem("vk_draft", JSON.stringify(draft)); } catch (e) { /* ignore */ }
+      const state = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      try { sessionStorage.setItem("vk_state", state); } catch (e) { /* ignore */ }
+      const params = new URLSearchParams({
+        client_id: vkOauth.app_id,
+        display: "page",
+        redirect_uri: vkOauth.redirect_uri,
+        scope: vkOauth.scope || "wall,groups,photos,offline",
+        response_type: "code",
+        state,
+        v: "5.199",
+      });
+      location.href = "https://oauth.vk.com/authorize?" + params.toString();
+    });
+  }
+
+  // Возврат в кабинет после входа через ВКонтакте (vk-oauth.html).
+  if (new URLSearchParams(location.search).get("vk") === "connected") {
+    history.replaceState(null, "", location.pathname);
+    toast("Сообщество ВКонтакте подключено! ИИ начнёт публиковать посты по расписанию.", "success");
+  }
+
   function channelCard(ch) {
     const isIg = ch.platform === "instagram";
     const isVk = ch.platform === "vk";

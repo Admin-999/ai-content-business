@@ -237,6 +237,13 @@
             </div>
           </div>
           <div id="vkFields" class="md:col-span-2 hidden space-y-3 rounded-xl border border-white/10 bg-slate-950/40 p-4">
+            <div id="vkOauthBox" class="hidden rounded-xl border border-blue-500/40 bg-blue-500/10 p-3">
+              <div class="flex flex-wrap items-center gap-3">
+                <button type="button" id="chVkLogin" class="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-60">Войти через ВКонтакте</button>
+                <span class="text-xs text-blue-100/90">Войдите в свой ВКонтакте и выберите сообщество из списка — ключ копировать не нужно.</span>
+              </div>
+            </div>
+            <p id="vkManualDivider" class="hidden text-xs text-slate-500">…или вставьте ключ доступа сообщества вручную:</p>
             <div>
               <label for="chVkToken" class="mb-1 block text-sm font-medium text-slate-300">Ключ доступа сообщества ВКонтакте</label>
               <textarea id="chVkToken" class="field font-mono text-xs" rows="3" maxlength="600" autocomplete="off" placeholder="vk1.a…"></textarea>

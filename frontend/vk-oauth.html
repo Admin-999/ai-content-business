@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Подключение сообщества ВКонтакте — AI Контент</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%234f46e5'/%3E%3Ctext x='50' y='70' font-family='Arial,sans-serif' font-size='48' font-weight='bold' text-anchor='middle' fill='white'%3EAI%3C/text%3E%3C/svg%3E">
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>body{background:#f8fafc}</style>
+</head>
+<body class="text-slate-800 antialiased">
+  <header class="border-b border-slate-200 bg-white">
+    <div class="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
+      <a href="index.html" class="text-lg font-bold"><span class="text-indigo-600">AI Контент</span></a>
+      <a href="dashboard.html" class="text-sm text-slate-600 hover:text-slate-800">Личный кабинет</a>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-3xl px-4 py-12">
+    <h1 class="text-2xl font-extrabold">Подключение сообщества ВКонтакте</h1>
+    <p class="mt-2 text-slate-600">Выберите сообщество, куда ИИ будет публиковать посты. Если нужного нет в списке — убедитесь, что вы его администратор.</p>
+
+    <div id="status" class="mt-6 rounded-xl border border-slate-200 bg-white p-4 text-slate-700">Загружаем…</div>
+
+    <div id="groups" class="mt-6 hidden space-y-3"></div>
+  </main>
+
+  <script src="js/config.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+    (async function () {
+      const $ = (id) => document.getElementById(id);
+      const params = new URLSearchParams(location.search);
+      const code = params.get("code");
+      const state = params.get("state");
+      const errDesc = params.get("error_description") || params.get("error");
+
+      const statusEl = $("status");
+      function show(text, link) {
+        statusEl.classList.remove("hidden");
+        statusEl.textContent = text;
+        if (link) {
+          statusEl.appendChild(document.createTextNode(" "));
+          const a = document.createElement("a");
+          a.className = "font-semibold text-indigo-600 underline";
+          a.href = link.href;
+          a.textContent = link.text;
+          statusEl.appendChild(a);
+        }
+      }
+
+      if (errDesc) return show("ВКонтакте не дал доступ: " + errDesc + ".", { href: "dashboard.html", text: "Вернуться в кабинет" });
+      if (!localStorage.getItem("ac_token")) return show("Нужно войти в личный кабинет.", { href: "index.html", text: "Войти" });
+      if (!code) return show("ВКонтакте не вернул код авторизации.", { href: "dashboard.html", text: "Попробовать снова" });
+
+      let draft = null;
+      try { draft = JSON.parse(sessionStorage.getItem("vk_draft") || "null"); } catch (e) { draft = null; }
+      if (!draft || !draft.title || !draft.description) {
+        return show("Не нашли данные канала — начните подключение заново в кабинете.", { href: "dashboard.html", text: "Вернуться" });
+      }
+      const savedState = sessionStorage.getItem("vk_state");
+      if (savedState && state && savedState !== state) {
+        return show("Проверка безопасности не прошла. Попробуйте подключиться снова.", { href: "dashboard.html", text: "Вернуться" });
+      }
+
+      show("Входим через ВКонтакте…");
+      let res;
+      try {
+        res = await api("/api/vk/oauth/exchange", { method: "POST", body: { code } });
+      } catch (e) {
+        return show("Не удалось войти через ВКонтакте: " + e.message, { href: "dashboard.html", text: "Вернуться в кабинет" });
+      }
+
+      const groups = (res && res.groups) || [];
+      if (!groups.length) {
+        return show("Среди ваших сообществ нет таких, где вы администратор. Создайте сообщество или получите права администратора и попробуйте снова.", { href: "dashboard.html", text: "Вернуться" });
+      }
+
+      const token = res.access_token;
+      statusEl.classList.add("hidden");
+      const list = $("groups");
+      list.classList.remove("hidden");
+
+      async function connect(group) {
+        list.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+        show("Подключаем сообщество «" + group.name + "»…");
+        try {
+          await api("/api/channels/vk", {
+            method: "POST",
+            body: {
+              title: draft.title,
+              description: draft.description,
+              tone: draft.tone || "дружелюбный",
+              interval_hours: draft.interval_hours || 12,
+              access_token: token,
+              group: group.id,
+            },
+          });
+          try { sessionStorage.removeItem("vk_draft"); sessionStorage.removeItem("vk_state"); } catch (e) { /* ignore */ }
+          location.href = "dashboard.html?vk=connected";
+        } catch (e) {
+          return show("Не удалось подключить сообщество: " + e.message, { href: "dashboard.html", text: "Вернуться в кабинет" });
+        }
+      }
+
+      for (const g of groups) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "flex w-full items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:border-indigo-400 hover:bg-indigo-50 disabled:opacity-60";
+        const img = document.createElement("img");
+        img.className = "h-11 w-11 shrink-0 rounded-full bg-slate-100 object-cover";
+        img.alt = "";
+        if (g.photo) img.src = g.photo;
+        const box = document.createElement("span");
+        box.className = "min-w-0";
+        const name = document.createElement("span");
+        name.className = "block truncate font-semibold text-slate-800";
+        name.textContent = g.name || ("Сообщество " + g.id);
+        const handle = document.createElement("span");
+        handle.className = "block truncate text-xs text-slate-500";
+        handle.textContent = g.screen_name ? ("@" + g.screen_name) : ("id" + g.id);
+        box.append(name, handle);
+        btn.append(img, box);
+        btn.addEventListener("click", () => connect(g));
+        list.appendChild(btn);
+      }
+    })();
+  </script>
+</body>
+</html>
