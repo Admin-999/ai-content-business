@@ -157,10 +157,10 @@
     <!-- Автоматизация: Telegram-каналы, маркетплейсы, ИИ-боты -->
     <section id="automation" class="rounded-2xl border border-white/10 bg-slate-900/60 p-6 lg:col-span-5">
       <h2 class="text-2xl font-bold">Автоматизация</h2>
-      <p class="mt-1 text-sm text-slate-400">Подключите Telegram-канал или Instagram, создайте карточки товаров для маркетплейсов или соберите ИИ-бота — дальше всё работает само.</p>
+      <p class="mt-1 text-sm text-slate-400">Подключите Telegram-канал, Instagram или сообщество ВКонтакте, создайте карточки товаров для маркетплейсов или соберите ИИ-бота — дальше всё работает само.</p>
 
       <div class="mt-4 flex flex-wrap gap-2">
-        <button type="button" data-tab="channels" class="autotab rounded-lg px-4 py-2 text-sm font-semibold">Каналы и Instagram</button>
+        <button type="button" data-tab="channels" class="autotab rounded-lg px-4 py-2 text-sm font-semibold">Каналы и соцсети</button>
         <button type="button" data-tab="wb" class="autotab rounded-lg px-4 py-2 text-sm font-semibold">Маркетплейсы</button>
         <button type="button" data-tab="bots" class="autotab rounded-lg px-4 py-2 text-sm font-semibold">ИИ-боты</button>
       </div>
@@ -190,12 +190,27 @@
           <a href="instagram-setup.html" target="_blank" class="font-semibold text-fuchsia-300 underline hover:text-fuchsia-200">Пошаговая инструкция →</a>
         </div>
 
+        <div id="vkSetupHint" class="hidden rounded-xl border border-blue-500/30 bg-blue-500/10 p-3 text-sm text-blue-100">
+          <details>
+            <summary class="cursor-pointer font-medium">Как создать ключ доступа сообщества (1 минута)</summary>
+            <ol class="mt-2 list-decimal space-y-1 pl-5 text-blue-200/90">
+              <li>Откройте своё сообщество ВКонтакте → <b>«Управление»</b>.</li>
+              <li>Слева <b>«Настройки»</b> → блок <b>«Работа с API»</b> → <b>«Создать ключ»</b>.</li>
+              <li>Отметьте права <b>«Управление»</b>, <b>«Записи на стене»</b>, <b>«Фотографии»</b> и подтвердите кодом из SMS (или в приложении ВК).</li>
+              <li>Скопируйте ключ целиком (начинается с <span class="font-mono">vk1.a…</span>) и вставьте в поле ниже. Ключ живёт долго — повторять не придётся.</li>
+            </ol>
+            <p class="mt-2 text-blue-200/80">Адрес сообщества можно оставить пустым — сервер определит его по ключу.</p>
+          </details>
+          <a href="vk-setup.html" target="_blank" class="mt-2 inline-block font-semibold text-blue-300 underline hover:text-blue-200">Подробная пошаговая инструкция →</a>
+        </div>
+
         <form id="channelForm" class="mt-4 grid gap-4 md:grid-cols-2">
           <div class="md:col-span-2">
             <span class="mb-1 block text-sm font-medium text-slate-300">Куда публиковать</span>
             <div id="platformChips" class="flex flex-wrap gap-2">
               <button type="button" class="chip active" data-v="telegram">Telegram-канал</button>
               <button type="button" class="chip" data-v="instagram">Instagram</button>
+              <button type="button" class="chip" data-v="vk">ВКонтакте</button>
             </div>
             <input type="hidden" id="chPlatform" value="telegram">
           </div>
@@ -219,6 +234,17 @@
             <div>
               <label for="chIgSecret" class="mb-1 block text-sm font-medium text-slate-300">App Secret приложения Meta</label>
               <input id="chIgSecret" type="password" class="field" maxlength="128" autocomplete="off" placeholder="32 символа из настроек приложения">
+            </div>
+          </div>
+          <div id="vkFields" class="md:col-span-2 hidden space-y-3 rounded-xl border border-white/10 bg-slate-950/40 p-4">
+            <div>
+              <label for="chVkToken" class="mb-1 block text-sm font-medium text-slate-300">Ключ доступа сообщества ВКонтакте</label>
+              <textarea id="chVkToken" class="field font-mono text-xs" rows="3" maxlength="600" autocomplete="off" placeholder="vk1.a…"></textarea>
+            </div>
+            <div>
+              <label for="chVkGroup" class="mb-1 block text-sm font-medium text-slate-300">Адрес сообщества</label>
+              <input id="chVkGroup" class="field" maxlength="120" placeholder="my_shop или https://vk.com/my_shop">
+              <p class="mt-1 text-xs text-slate-400">Можно оставить пустым — сообщество определится по ключу.</p>
             </div>
           </div>
           <div class="md:col-span-2 grid grid-cols-2 gap-4">

@@ -3,7 +3,7 @@
 //
 // Заменяет Python-backend (FastAPI) для личного кабинета: вход/регистрация,
 // лимиты тарифа, серверная история, генерация текста, управление каналами
-// (Telegram + Instagram), карточками маркетплейсов (Wildberries, Ozon,
+// (Telegram + Instagram + ВКонтакте), карточками маркетплейсов (Wildberries, Ozon,
 // AliExpress, Яндекс Маркет) и ИИ-ботами (Telegram + Instagram Direct).
 //
 // Работает в той же базе Supabase (таблицы users/generations/channels/...),
@@ -2579,14 +2579,153 @@ route("POST", /^\/api\/admin\/users\/([^/]+)\/revoke$/, async (ctx, m) => {
   return json({ id: uid, email: rows[0].email, plan: "free", message: "Подписка отключена — тариф FREE." });
 });
 
-// --- Каналы (Telegram + Instagram) ---
+// --- ВКонтакте (VKontakte) — ядро API ---------------------------------------
+// >>> VK-CORE-START
+// Самодостаточный блок: обращается только к глобальному fetch и стандартным
+// API (URLSearchParams, FormData, Blob), поэтому его можно тестировать изолированно
+// (см. tests/vk_autopost_test.ts).
+const VK_API = "https://api.vk.com/method";
+const VK_VERSION = "5.199";
+
+class VkError extends Error {}
+
+// Приводит адрес сообщества к значению, понятному параметру group_id VK:
+// https://vk.com/my_shop -> my_shop, @my_shop -> my_shop, club123 -> 123,
+// -123456 -> 123456, 123456 -> 123456.
+function normalizeVkGroup(raw: string): string {
+  let s = String(raw || "").trim();
+  if (!s) return "";
+  s = s.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/^(m\.)?vk\.com\//i, "");
+  s = s.split(/[/?#]/)[0];                       // отбрасываем путь и параметры
+  s = s.replace(/^@/, "");
+  // club123456 -> 123456, но короткое имя publiclab не трогаем.
+  s = s.replace(/^(?:club|public|event)(\d+)$/i, "$1");
+  if (/^-\d+$/.test(s)) s = s.slice(1);          // -123456 -> 123456
+  return s;
+}
+
+// Универсальный вызов метода VK. Бросает VkError с человекочитаемым текстом.
+async function vkApi(method: string, params: Record<string, unknown>, token: string): Promise<any> {
+  if (!token) throw new VkError("Не задан токен ВКонтакте.");
+  const form = new URLSearchParams();
+  form.set("access_token", token);
+  form.set("v", VK_VERSION);
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v === undefined || v === null || v === "") continue;
+    form.set(k, String(v));
+  }
+  let resp: Response;
+  try {
+    resp = await fetch(`${VK_API}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(30000),
+    });
+  } catch (e) {
+    throw new VkError(`ВКонтакте недоступен: ${e}`);
+  }
+  const data: any = await resp.json().catch(() => null);
+  if (!data) throw new VkError(`ВКонтакте вернул нечитаемый ответ (код ${resp.status}).`);
+  if (data.error) {
+    const code = data.error.error_code;
+    const msg = data.error.error_msg || `ошибка ${code}`;
+    throw new VkError(`ВКонтакте: ${msg}${code ? ` (код ${code})` : ""}`);
+  }
+  return data.response;
+}
+
+// Определяет сообщество по токену. groupHint (адрес или id) необязателен:
+// для токена сообщества VK и без него вернёт своё сообщество.
+async function vkCommunity(token: string, groupHint?: string): Promise<{ id: string; name: string; screen_name: string }> {
+  const gid = normalizeVkGroup(groupHint || "");
+  const params: Record<string, unknown> = {};
+  if (gid) params.group_id = gid;
+  const resp = await vkApi("groups.getById", params, token);
+  const group = Array.isArray(resp) ? resp[0] : (resp && resp.groups ? resp.groups[0] : resp);
+  if (!group || !group.id) {
+    throw new VkError("Не удалось определить сообщество. Проверьте, что это токен сообщества, а не пользователя.");
+  }
+  return { id: String(group.id), name: String(group.name || ""), screen_name: String(group.screen_name || "") };
+}
+
+// Загружает картинку (по публичному URL) в альбом стены сообщества.
+// Возвращает строку-вложение вида "photo-123_456" либо null, если не вышло
+// (тогда пост уйдёт только текстом — картинка не критична).
+async function vkUploadPhoto(token: string, groupId: string, imageUrl: string): Promise<string | null> {
+  const up = await vkApi("photos.getWallUploadServer", { group_id: groupId }, token);
+  const uploadUrl = up && up.upload_url;
+  if (!uploadUrl) return null;
+
+  const imgResp = await fetch(imageUrl, { signal: AbortSignal.timeout(60000) });
+  if (!imgResp.ok) return null;
+  const buf = new Uint8Array(await imgResp.arrayBuffer());
+  if (buf.length < 128) return null;
+  const contentType = imgResp.headers.get("content-type") || "image/jpeg";
+  const ext = contentType.includes("png") ? "png" : "jpg";
+
+  const form = new FormData();
+  form.append("photo", new Blob([buf], { type: contentType }), `photo.${ext}`);
+  let upResp: Response;
+  try {
+    upResp = await fetch(uploadUrl, { method: "POST", body: form, signal: AbortSignal.timeout(60000) });
+  } catch {
+    return null;
+  }
+  const upData: any = await upResp.json().catch(() => null);
+  if (!upData || !upData.photo || !upData.server || !upData.hash) return null;
+
+  const saved = await vkApi("photos.saveWallPhoto", {
+    group_id: groupId,
+    server: upData.server,
+    photo: upData.photo,
+    hash: upData.hash,
+  }, token);
+  const photo = Array.isArray(saved) ? saved[0] : null;
+  if (!photo || !photo.id) return null;
+  return `photo${photo.owner_id}_${photo.id}`;
+}
+
+// Публикует запись на стене сообщества. ownerId — id со знаком минус (например, "-123456").
+async function vkPostToWall(token: string, ownerId: string, message: string, attachment?: string | null): Promise<{ postId: string }> {
+  const params: Record<string, unknown> = {
+    owner_id: ownerId,
+    from_group: 1,
+    message,
+  };
+  if (attachment) params.attachments = attachment;
+  const resp = await vkApi("wall.post", params, token);
+  if (!resp || !resp.post_id) throw new VkError("ВКонтакте не подтвердил публикацию записи.");
+  return { postId: String(resp.post_id) };
+}
+// <<< VK-CORE-END
+
+// Ленивая миграция: колонка с id сообщества ВКонтакте. Создаётся один раз при
+// первом обращении к каналам; при ошибке (нет прав на DDL) повторяем позже.
+let vkColumnsReady: Promise<unknown> | null = null;
+function ensureVkColumns(): Promise<unknown> {
+  if (!vkColumnsReady) {
+    vkColumnsReady = (async () => {
+      try {
+        await sql`ALTER TABLE channels ADD COLUMN IF NOT EXISTS vk_group_id TEXT`;
+      } catch (e) {
+        console.error("Не удалось добавить колонку vk_group_id:", e);
+        vkColumnsReady = null;
+      }
+    })();
+  }
+  return vkColumnsReady;
+}
+
+// --- Каналы (Telegram + Instagram + ВКонтакте) ---
 const CHANNEL_COLS = `id, title, description, channel_username, tone, interval_hours, active,
-  last_post_at, created_at, platform, ig_username, token_expires_at`;
+  last_post_at, created_at, platform, ig_username, token_expires_at, vk_group_id`;
 
 type ChannelRow = {
   id: string; title: string; description: string; channel_username: string; tone: string;
   interval_hours: number; active: number; last_post_at: Date | null; created_at: Date | null;
   platform: string | null; ig_username: string | null; token_expires_at: Date | null;
+  vk_group_id: string | null;
 };
 
 function rowToChannel(r: ChannelRow) {
@@ -2603,6 +2742,7 @@ function rowToChannel(r: ChannelRow) {
     platform: r.platform || "telegram",
     ig_username: r.ig_username,
     token_expires_at: iso(r.token_expires_at),
+    vk_group_id: r.vk_group_id || null,
   };
 }
 
@@ -2675,6 +2815,44 @@ route("POST", /^\/api\/channels\/instagram$/, async (ctx) => {
   });
 });
 
+// Подключение сообщества ВКонтакте: пользователь вставляет токен сообщества
+// (создаётся в настройках сообщества), сервер проверяет его через groups.getById.
+route("POST", /^\/api\/channels\/vk$/, async (ctx) => {
+  const user = await currentUser(ctx.req);
+  if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  const body = await ctx.req.json().catch(() => ({}));
+  const title = String(body.title || "").trim();
+  const description = String(body.description || "").trim();
+  const tone = String(body.tone || "дружелюбный");
+  const interval = parseInt(body.interval_hours ?? 12, 10);
+  const accessToken = String(body.access_token || "").trim();
+  const groupHint = String(body.group || body.channel_username || "").trim();
+
+  if (title.length < 2) return fail(422, "Введите название сообщества.");
+  if (description.length < 10) return fail(422, "Опишите сообщество подробнее: минимум 10 символов.");
+  if (![6, 12, 24].includes(interval)) return fail(422, "Интервал постинга: 6, 12 или 24 часа.");
+  if (accessToken.length < 30) return fail(422, "Вставьте токен сообщества ВКонтакте (он длинный, начинается с vk1.a…).");
+
+  await ensureVkColumns();
+  let community: { id: string; name: string; screen_name: string };
+  try {
+    community = await vkCommunity(accessToken, groupHint);
+  } catch (e) {
+    return fail(422,
+      `${e} Ключ создаётся в настройках сообщества: Управление → Работа с API → Создать ключ ` +
+      "с правами «Управление» и «Записи на стене». Скопируйте ключ целиком.");
+  }
+
+  const cid = uuid();
+  const handle = community.screen_name || community.id;
+  await sql`INSERT INTO channels (id, user_id, title, description, bot_token, channel_username,
+              tone, interval_hours, active, last_post_at, created_at, platform, access_token,
+              vk_group_id)
+            VALUES (${cid}, ${user.id}, ${title}, ${description}, '', ${handle},
+              ${tone}, ${interval}, 1, NULL, ${now()}, 'vk', ${accessToken}, ${community.id})`;
+  return json({ id: cid, status: "created", vk_group_id: community.id, vk_username: handle });
+});
+
 route("POST", /^\/api\/channels$/, async (ctx) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
@@ -2729,6 +2907,7 @@ route("POST", /^\/api\/channels$/, async (ctx) => {
 route("GET", /^\/api\/channels$/, async (ctx) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
+  await ensureVkColumns();
   const rows = await sql<ChannelRow[]>`
     SELECT ${sql.unsafe(CHANNEL_COLS)} FROM channels
     WHERE user_id = ${user.id} ORDER BY created_at DESC`;
@@ -2810,6 +2989,7 @@ type PubChannel = {
   id: string; user_id: string; title: string; description: string; tone: string;
   channel_username: string; platform: string | null;
   access_token: string | null; ig_user_id: string | null; token_expires_at: Date | null;
+  vk_group_id: string | null;
 };
 
 // --- Вариативность автопостинга: ракурс, стиль и формат чередуются между постами ---
@@ -2864,7 +3044,9 @@ function buildChannelPostPrompt(params: {
   const format = AUTOPOST_FORMATS[seq % AUTOPOST_FORMATS.length];
   const context = platform === "instagram"
     ? `Пост для Instagram-аккаунта «${title}» (публикуется как картинка с подписью). О чём аккаунт: ${description}`
-    : `Пост для Telegram-канала «${title}». О чём канал: ${description}`;
+    : platform === "vk"
+      ? `Пост для сообщества ВКонтакте «${title}». О чём сообщество: ${description}`
+      : `Пост для Telegram-канала «${title}». О чём канал: ${description}`;
   const avoid = previous.length
     ? "\nНиже уже опубликованные посты — НЕ повторяй их темы, первые фразы, структуру и хештеги:\n" +
       previous.map((p, i) => `  ${i + 1}. ${String(p).replace(/\s+/g, " ").slice(0, 80)}`).join("\n") + "\n"
@@ -2918,6 +3100,9 @@ async function publishChannelOnce(ch: PubChannel, ts: Date): Promise<{ status: s
   if (platform === "instagram" && !(ch.access_token && ch.ig_user_id)) {
     return { status: "failed", text: "", error: "Аккаунт Instagram подключён не полностью — удалите канал и подключите заново." };
   }
+  if (platform === "vk" && !(ch.access_token && ch.vk_group_id)) {
+    return { status: "failed", text: "", error: "Сообщество ВКонтакте подключено не полностью — удалите канал и подключите заново." };
+  }
 
   let text: string, model: string, imageUrl: string | null;
   try {
@@ -2953,6 +3138,18 @@ async function publishChannelOnce(ch: PubChannel, ts: Date): Promise<{ status: s
     } catch (e) {
       return { status: "failed", text, error: String((e as Error)?.message || e) };
     }
+  } else if (platform === "vk") {
+    try {
+      let attach: string | null = null;
+      if (imageUrl) {
+        // Картинка не критична: если загрузка не удалась, публикуем текстом.
+        try { attach = await vkUploadPhoto(ch.access_token!, ch.vk_group_id!, imageUrl); }
+        catch { attach = null; }
+      }
+      await vkPostToWall(ch.access_token!, `-${ch.vk_group_id!}`, text, attach);
+    } catch (e) {
+      return { status: "failed", text, error: String((e as Error)?.message || e) };
+    }
   } else {
     try {
       const chat = ch.channel_username.replace(/^@/, "");
@@ -2982,9 +3179,10 @@ route("POST", /^\/api\/channels\/([^/]+)\/publish$/, async (ctx, m) => {
   const user = await currentUser(ctx.req);
   if (!user) return fail(401, "Требуется авторизация. Войдите в аккаунт.");
   const cid = m[1];
+  await ensureVkColumns();
   const rows = await sql<PubChannel[]>`
     SELECT id, user_id, title, description, tone, channel_username, platform,
-           access_token, ig_user_id, token_expires_at
+           access_token, ig_user_id, token_expires_at, vk_group_id
     FROM channels WHERE id = ${cid} AND user_id = ${user.id} LIMIT 1`;
   if (!rows.length) return fail(404, "Канал не найден.");
   const ch = rows[0];
@@ -3007,17 +3205,18 @@ route("POST", /^\/api\/channels\/([^/]+)\/publish$/, async (ctx, m) => {
   return json({ status: "sent", text: res.text, remaining: Math.max(0, limit - usedAfter) });
 });
 
-// --- Автопостинг по расписанию (Telegram + Instagram) ---
+// --- Автопостинг по расписанию (Telegram + Instagram + ВКонтакте) ---
 route("POST", /^\/api\/cron\/autopost$/, async (ctx) => {
   const secret = ctx.req.headers.get("x-cron-secret") || "";
   if (!CRON_SECRET || secret !== CRON_SECRET) {
     return fail(403, "Недействительный секрет cron-задачи.");
   }
   const ts = now();
+  await ensureVkColumns();
   const rows = await sql<(PubChannel & { interval_hours: number; last_post_at: Date | null; plan: string })[]>`
     SELECT c.id, c.user_id, c.title, c.description, c.tone, c.interval_hours,
            c.channel_username, c.last_post_at, u.plan, c.platform, c.access_token,
-           c.ig_user_id, c.token_expires_at
+           c.ig_user_id, c.token_expires_at, c.vk_group_id
     FROM channels c JOIN users u ON u.id = c.user_id
     WHERE c.active = 1`;
   let sent = 0, failed = 0, skipped = 0;

@@ -177,16 +177,21 @@ function isServerAiDown(err) {
     platformChips.forEach((c) => c.classList.toggle("active", c.dataset.v === name));
     $("chPlatform").value = name;
     const isIg = name === "instagram";
+    const isVk = name === "vk";
+    const notTg = isIg || isVk;
     $("igFields").classList.toggle("hidden", !isIg);
-    $("tgUsernameField").classList.toggle("hidden", isIg);
+    $("vkFields").classList.toggle("hidden", !isVk);
+    $("tgUsernameField").classList.toggle("hidden", notTg);
     $("igSetupHint").classList.toggle("hidden", !isIg);
-    $("tgSetupHint").classList.toggle("hidden", isIg);
-    if ($("tgBotBox")) $("tgBotBox").classList.toggle("hidden", isIg);
+    $("vkSetupHint").classList.toggle("hidden", !isVk);
+    $("tgSetupHint").classList.toggle("hidden", notTg);
+    if ($("tgBotBox")) $("tgBotBox").classList.toggle("hidden", notTg);
   }
   platformChips.forEach((chip) => chip.addEventListener("click", () => selectPlatform(chip.dataset.v)));
 
   function channelCard(ch) {
     const isIg = ch.platform === "instagram";
+    const isVk = ch.platform === "vk";
     const card = document.createElement("div");
     card.className = "rounded-xl border border-white/10 bg-slate-950/60 p-4";
 
@@ -198,8 +203,10 @@ function isServerAiDown(err) {
     const plat = document.createElement("span");
     plat.className = isIg
       ? "rounded-full bg-fuchsia-500/15 px-2.5 py-0.5 text-xs font-semibold text-fuchsia-300"
-      : "rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-semibold text-sky-300";
-    plat.textContent = isIg ? "Instagram" : "Telegram";
+      : isVk
+        ? "rounded-full bg-blue-500/15 px-2.5 py-0.5 text-xs font-semibold text-blue-300"
+        : "rounded-full bg-sky-500/15 px-2.5 py-0.5 text-xs font-semibold text-sky-300";
+    plat.textContent = isIg ? "Instagram" : isVk ? "ВКонтакте" : "Telegram";
     const badge = document.createElement("span");
     badge.className = ch.active
       ? "rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-300"
@@ -301,7 +308,7 @@ function isServerAiDown(err) {
       if (!data.channels.length) {
         const p = document.createElement("p");
         p.className = "text-sm text-slate-400";
-        p.textContent = "Пока нет каналов. Выберите Telegram или Instagram в форме выше — и ИИ начнёт публиковать посты сам.";
+        p.textContent = "Пока нет каналов. Выберите Telegram, Instagram или ВКонтакте в форме выше — и ИИ начнёт публиковать посты сам.";
         list.appendChild(p);
         return;
       }
@@ -339,6 +346,23 @@ function isServerAiDown(err) {
           },
         });
         toast("Instagram подключён! ИИ начнёт публиковать посты-карточки по расписанию.", "success");
+      } else if (platform === "vk") {
+        const access_token = $("chVkToken").value.trim();
+        const group = $("chVkGroup").value.trim();
+        if (access_token.length < 30) return toast("Вставьте ключ доступа сообщества ВКонтакте — пошаговая инструкция в подсказке над формой.", "error");
+        btn.innerHTML = '<span class="spinner"></span>Проверяем ключ и сообщество…';
+        await api("/api/channels/vk", {
+          method: "POST",
+          body: {
+            title,
+            description,
+            tone: $("chTone").value,
+            interval_hours: parseInt($("chInterval").value, 10),
+            access_token,
+            group,
+          },
+        });
+        toast("Сообщество ВКонтакте подключено! ИИ начнёт публиковать посты по расписанию.", "success");
       } else {
         const channel_username = $("chUsername").value.trim();
         if (!channel_username) return toast("Укажите адрес канала, например @my_shop.", "error");
