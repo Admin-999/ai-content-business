@@ -174,11 +174,13 @@ function buildPrompt(topic, contentType, tone, language) {
 
 // Готовит адрес картинки по теме — бесплатный эндпоинт Pollinations без ключа
 // (с водяным знаком pollinations.ai). Ключ Pollinations больше не используется.
-function buildImageUrls(topic, contentType) {
+function buildImageUrls(topic, contentType, promptOverride) {
   const style = contentType === "product"
     ? "professional product photo on a clean bright background, studio lighting, high detail, centered"
     : "professional realistic photo, bright, clean, high detail, modern";
-  const prompt = encodeURIComponent(topic + ". " + style + ", no text, no letters, no watermark");
+  const override = (promptOverride || "").trim();
+  const base = override ? override : topic + ". " + style;
+  const prompt = encodeURIComponent(base + ", no text, no letters, no watermark");
   const seed = Math.floor(Math.random() * 1000000000);
   const q = "?width=1024&height=1024&seed=" + seed;
   const fallback = POLLI.IMAGE_FALLBACK ? POLLI.IMAGE_FALLBACK + prompt + q : null;
@@ -260,6 +262,9 @@ async function generate(e) {
   const contentType = $("contentType").value;
   const tone = $("tone").value;
   const language = $("language").value;
+  // Если человек заполнил «Описание» в генераторе картинок — картинку к посту
+  // рисуем по нему; если нет — по теме и смыслу самого поста.
+  const imagePromptField = ($("imagePrompt") && $("imagePrompt").value || "").trim();
 
   const btn = $("genBtn");
   const original = btn.textContent;
@@ -267,12 +272,12 @@ async function generate(e) {
   btn.innerHTML = '<span class="spinner"></span>Генерируем… до минуты';
 
   try {
-    const imgs = buildImageUrls(topic, contentType);
+    const imgs = buildImageUrls(topic, contentType, imagePromptField);
     let content, model, serverImage = null, remaining = null, offline = false;
     try {
       const data = await api("/api/generate", {
         method: "POST",
-        body: { topic, content_type: contentType, tone, language },
+        body: { topic, content_type: contentType, tone, language, image_prompt: imagePromptField },
       });
       content = data.content;
       model = data.model;

@@ -1022,10 +1022,17 @@ async function generateTextAndImage(
   contentType: string,
   tone: string,
   language: string,
+  imagePromptOverride = "",
 ): Promise<{ text: string; model: string; imageUrl: string | null }> {
   const variant = Math.floor(Math.random() * 1000);
   const textPrompt = buildPrompt(topic, contentType, tone, language, variant);
-  const pairs = buildGenPairs(textPrompt, (t) => imagePrompt(topic, contentType, t), 0.8);
+  const override = imagePromptOverride.trim();
+  // Если человек задал промт в «генераторе картинок» — рисуем по нему, а если нет —
+  // строим картинку по теме и смыслу готового поста.
+  const imagePromptText = override
+    ? () => override
+    : (t: string) => imagePrompt(topic, contentType, t);
+  const pairs = buildGenPairs(textPrompt, imagePromptText, 0.8);
   return await generatePaired(pairs, textPrompt, true, 0.8);
 }
 
@@ -2119,6 +2126,9 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
   const contentType = String(body.content_type || "post");
   const tone = String(body.tone || "дружелюбный");
   const language = String(body.language || "ru");
+  // Необязательный промт картинки из «генератора картинок». Если задан — картинку
+  // к посту рисуем по нему; если нет — по теме и смыслу поста.
+  const imagePromptOverride = String(body.image_prompt || "").trim().slice(0, 1000);
   if (topic.length < 3) return fail(422, "Опишите тему подробнее: минимум 3 символа.");
   if (!["post", "article", "product"].includes(contentType)) {
     return fail(422, "Неизвестный тип контента. Доступно: post, article, product.");
@@ -2139,7 +2149,7 @@ route("POST", /^\/api\/generate$/, async (ctx) => {
 
   let text: string, model: string, imageUrl: string | null;
   try {
-    const gen = await generateTextAndImage(topic, contentType, tone, language);
+    const gen = await generateTextAndImage(topic, contentType, tone, language, imagePromptOverride);
     text = gen.text;
     model = gen.model;
     imageUrl = gen.imageUrl;
