@@ -2001,21 +2001,39 @@ let lastMailError = "";
 
 const te = new TextEncoder();
 
-// Минимальный SMTP-клиент: implicit TLS (порт 465), EHLO, AUTH LOGIN, DATA.
+// Минимальный SMTP-клиент: implicit TLS (465) или STARTTLS (587).
 class SmtpSession {
-  #conn: Deno.TlsConn;
+  #conn: Deno.Conn;
   #reader: ReadableStreamDefaultReader<Uint8Array>;
   #dec = new TextDecoder();
   #buffer = "";
 
-  constructor(conn: Deno.TlsConn) {
+  constructor(conn: Deno.Conn) {
     this.#conn = conn;
     this.#reader = conn.readable.getReader();
   }
 
-  static async connect(host: string, port: number): Promise<SmtpSession> {
+  // Implicit TLS: сразу TLS-соединение (порт 465 — Gmail, Яндекс, Mail.ru).
+  static async connectTls(host: string, port: number): Promise<SmtpSession> {
     const conn = await Deno.connectTls({ hostname: host, port });
     return new SmtpSession(conn);
+  }
+
+  // STARTTLS: сначала plain TCP, потом апгрейд в TLS (порт 587 — Outlook/Hotmail).
+  static async connectStarttls(host: string, port: number): Promise<SmtpSession> {
+    const plain = await Deno.connect({ hostname: host, port, transport: "tcp" });
+    const session = new SmtpSession(plain);
+    // Приветствие: 220 …
+    const greet = await session.greet();
+    void greet;
+    // STARTTLS: 220 …
+    await session.cmd("STARTTLS", 2);
+    // Апгрейдим существующее соединение до TLS.
+    const tlsConn = await Deno.startTls(plain, { hostname: host });
+    session.#conn = tlsConn;
+    session.#reader = tlsConn.readable.getReader();
+    session.#buffer = "";
+    return session;
   }
 
   async #write(s: string): Promise<void> {
@@ -2050,12 +2068,15 @@ class SmtpSession {
     return r;
   }
 
-  // Приветствие сервера приходит сразу после подключения.
-  async greet(): Promise<void> {
+// Приветствие сервера приходит сразу после подключения.
+  // Для implicit TLS (порт 465) сервер шлёт 220 сразу; для STARTTLS
+  // (порт 587) приветствие читается перед командой STARTTLS.
+  async greet(): Promise<{ code: number; text: string }> {
     const r = await this.#readReply();
     if (Math.floor(r.code / 100) !== 2) {
       throw new Error(`SMTP ${r.code}: ${r.text.slice(0, 300)}`);
     }
+    return r;
   }
 
   async ehlo(host: string): Promise<void> {
@@ -2110,8 +2131,10 @@ function buildMime(fromName: string, fromEmail: string, to: string, subject: str
 async function sendViaSmtp(to: string, subject: string, html: string, text: string): Promise<boolean> {
   let session: SmtpSession | null = null;
   try {
-    session = await SmtpSession.connect(SMTP_HOST, SMTP_PORT);
-    await session.greet();
+    // Режим выбирается по портту: 587 → STARTTLS, 465 → implicit TLS.
+    session = SMTP_PORT === 587
+      ? await SmtpSession.connectStarttls(SMTP_HOST, SMTP_PORT)
+      : await SmtpSession.connectTls(SMTP_HOST, SMTP_PORT);
     await session.ehlo("ai-kontet.ru");
     await session.authLogin(SMTP_USER, SMTP_PASS);
     await session.cmd(`MAIL FROM:<${SMTP_USER}>`, 2);
