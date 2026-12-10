@@ -2134,10 +2134,14 @@ async function sendViaSmtp(to: string, subject: string, html: string, text: stri
     // Режим выбирается по порту: 587 → STARTTLS, 465 → implicit TLS.
     if (SMTP_PORT === 587) {
       session = await SmtpSession.connectStarttls(SMTP_HOST, SMTP_PORT);
+      // Для STARTTLS: первое EHLO уже сделано внутри connectStarttls.
+      // После апгрейда в TLS нужно повторить EHLO, чтобы сервер передал
+      // список расширений (AUTH и др.) — иначе будет «Send hello first».
+      await session.ehlo("ai-kontet.ru");
     } else {
       session = await SmtpSession.connectTls(SMTP_HOST, SMTP_PORT);
+      await session.ehlo("ai-kontet.ru");
     }
-    await session.ehlo("ai-kontet.ru");
     await session.authLogin(SMTP_USER, SMTP_PASS);
     await session.cmd(`MAIL FROM:<${SMTP_USER}>`, 2);
     await session.cmd(`RCPT TO:<${to}>`, 2);
