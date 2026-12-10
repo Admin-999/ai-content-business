@@ -1983,21 +1983,9 @@ route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functi
 // --- Auth ---
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
-// --- Отправка писем ---------------------------------------------------------
-// Поддерживаются несколько провайдеров: выбирается тот, для которого задан ключ.
-// Порядок: Unisender Go (РФ) → Brevo → Resend. Ключи хранятся только в секретах.
-const UNISENDER_API_KEY = (Deno.env.get("UNISENDER_API_KEY") || "").trim();
-const BREVO_API_KEY = (Deno.env.get("BREVO_API_KEY") || "").trim();
-const RESEND_API_KEY = (Deno.env.get("RESEND_API_KEY") || "").trim();
-const MAILJET_API_KEY = (Deno.env.get("MAILJET_API_KEY") || "").trim();
-const MAILJET_SECRET_KEY = (Deno.env.get("MAILJET_SECRET_KEY") || "").trim();
-const SMTP2GO_API_KEY = (Deno.env.get("SMTP2GO_API_KEY") || "").trim();
-const DASHAMAIL_API_KEY = (Deno.env.get("DASHAMAIL_API_KEY") || "").trim();
-const MAIL_FROM = (Deno.env.get("MAIL_FROM") || "").trim();
-
-// --- Свой SMTP-клиент -------------------------------------------------------
-// Отправляем письма напрямую через почтовый ящик владельца сайта.
-// Сторонние сервисы рассылок не нужны: только хост, логин и пароль приложения.
+// --- Отправка писем: только собственный SMTP-клиент --------------------------
+// Никаких сторонних сервисов рассылок. Письма уходят через почтовый ящик
+// владельца сайта: нужны только хост, логин и пароль приложения.
 const SMTP_HOST = (Deno.env.get("SMTP_HOST") || "").trim();
 const SMTP_PORT = parseInt(Deno.env.get("SMTP_PORT") || "465", 10);
 const SMTP_USER = (Deno.env.get("SMTP_USER") || "").trim();
@@ -2005,10 +1993,11 @@ const SMTP_PASS = (Deno.env.get("SMTP_PASS") || "").trim();
 const SMTP_FROM_NAME = (Deno.env.get("SMTP_FROM_NAME") || "AI Контент").trim();
 const SMTP_ENABLED = !!(SMTP_HOST && SMTP_USER && SMTP_PASS);
 
-const MAIL_ENABLED = !!(
-  SMTP_ENABLED || UNISENDER_API_KEY || BREVO_API_KEY || RESEND_API_KEY ||
-  (MAILJET_API_KEY && MAILJET_SECRET_KEY) || SMTP2GO_API_KEY || DASHAMAIL_API_KEY
-);
+const MAIL_ENABLED = SMTP_ENABLED;
+
+// Последняя ошибка транспорта — чтобы показать реальную причину, а не общее
+// «не удалось отправить».
+let lastMailError = "";
 
 const te = new TextEncoder();
 
@@ -2137,135 +2126,15 @@ async function sendViaSmtp(to: string, subject: string, html: string, text: stri
   }
 }
 
-// «AI Контент <no-reply@ai-kontet.ru>» → { name, email }
-function parseFrom(): { name: string; email: string } {
-  const raw = MAIL_FROM || "AI Контент <no-reply@ai-kontet.ru>";
-  const m = raw.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
-  if (m) return { name: (m[1] || "AI Контент").trim(), email: m[2].trim() };
-  return { name: "AI Контент", email: raw.trim() };
-}
-
-async function sendViaUnisender(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  const from = parseFrom();
-  const r = await fetch("https://go1.unisender.ru/ru/transactional/api/v1/email/send.json", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-API-KEY": UNISENDER_API_KEY },
-    body: JSON.stringify({
-      message: {
-        recipients: [{ email: to }],
-        body: { html, plaintext: text },
-        subject,
-        from_email: from.email,
-        from_name: from.name,
-        track_links: 0,
-        track_read: 0,
-      },
-    }),
-  });
-  if (!r.ok) return false;
-  const d = await r.json().catch(() => ({}));
-  return d && !d.failed && !d.error;
-}
-
-async function sendViaBrevo(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  const from = parseFrom();
-  const r = await fetch("https://api.brevo.com/v3/smtp/email", {
-    method: "POST",
-    headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json", "accept": "application/json" },
-    body: JSON.stringify({
-      sender: { email: from.email, name: from.name },
-      to: [{ email: to }],
-      subject,
-      htmlContent: html,
-      textContent: text,
-    }),
-  });
-  return r.ok;
-}
-
-async function sendViaResend(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  const from = parseFrom();
-  const r = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { "Authorization": `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: `${from.name} <${from.email}>`, to: [to], subject, html, text }),
-  });
-  return r.ok;
-}
-
-async function sendViaMailjet(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  const from = parseFrom();
-  const auth = btoa(`${MAILJET_API_KEY}:${MAILJET_SECRET_KEY}`);
-  const r = await fetch("https://api.mailjet.com/v3.1/send", {
-    method: "POST",
-    headers: { "Authorization": `Basic ${auth}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      Messages: [{
-        From: { Email: from.email, Name: from.name },
-        To: [{ Email: to }],
-        Subject: subject,
-        TextPart: text,
-        HTMLPart: html,
-      }],
-    }),
-  });
-  if (!r.ok) return false;
-  const d = await r.json().catch(() => ({}));
-  const st = d && d.Messages && d.Messages[0] && d.Messages[0].Status;
-  return st === "success";
-}
-
-async function sendViaSmtp2go(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  const from = parseFrom();
-  const r = await fetch("https://api.smtp2go.com/v3/email/send", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      api_key: SMTP2GO_API_KEY,
-      to: [to],
-      sender: `${from.name} <${from.email}>`,
-      subject,
-      text_body: text,
-      html_body: html,
-    }),
-  });
-  if (!r.ok) return false;
-  const d = await r.json().catch(() => ({}));
-  return !!(d && d.data && Number(d.data.succeeded) > 0);
-}
-
-async function sendViaDashamail(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  const from = parseFrom();
-  const r = await fetch("https://api.dashamail.com/v2/transactional/messages", {
-    method: "POST",
-    headers: { "Authorization": `Bearer ${DASHAMAIL_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      to,
-      from_email: from.email,
-      from_name: from.name,
-      subject,
-      message: html,
-      plain_text: text,
-      campaign_id: "password-reset",
-      headers: { "X-Dashamail-Unsub-Ignore": "1" },
-    }),
-  });
-  if (!r.ok) return false;
-  const d = await r.json().catch(() => ({}));
-  return !!(d && d.response && d.response.msg && Number(d.response.msg.err_code) === 0);
-}
-
 async function sendMail(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  try {
-    if (SMTP_ENABLED) return await sendViaSmtp(to, subject, html, text);
-    if (UNISENDER_API_KEY) return await sendViaUnisender(to, subject, html, text);
-    if (BREVO_API_KEY) return await sendViaBrevo(to, subject, html, text);
-    if (DASHAMAIL_API_KEY) return await sendViaDashamail(to, subject, html, text);
-    if (MAILJET_API_KEY && MAILJET_SECRET_KEY) return await sendViaMailjet(to, subject, html, text);
-    if (SMTP2GO_API_KEY) return await sendViaSmtp2go(to, subject, html, text);
-    if (RESEND_API_KEY) return await sendViaResend(to, subject, html, text);
+  if (!SMTP_ENABLED) {
+    lastMailError = "SMTP не настроен: задайте SMTP_HOST, SMTP_USER и SMTP_PASS";
     return false;
-  } catch (_e) {
+  }
+  try {
+    return await sendViaSmtp(to, subject, html, text);
+  } catch (e) {
+    lastMailError = String((e as Error)?.message || e);
     return false;
   }
 }
@@ -2363,7 +2232,9 @@ route("POST", /^\/api\/auth\/forgot-password$/, async (ctx) => {
       <p style="color:#64748b;font-size:13px">— AI Контент, ai-kontet.ru. Поддержка: savolovins@gmail.com</p>
     </div>`;
     const sent = await sendMail(email, "Новый пароль — AI Контент", html, text);
-    if (!sent) return fail(502, "Не удалось отправить письмо. Напишите нам: savolovins@gmail.com");
+    if (!sent) {
+      return fail(502, "Не удалось отправить письмо. Причина: " + (lastMailError || "неизвестна") + ". Напишите нам: savolovins@gmail.com");
+    }
   }
   // Ответ одинаковый и для несуществующего адреса — чтобы нельзя было
   // проверить, зарегистрирован ли человек на сайте.
@@ -2994,7 +2865,7 @@ route("POST", /^\/api\/admin\/mail\/test$/, async (ctx) => {
   const body = await ctx.req.json().catch(() => ({}));
   const to = String(body.to || (guard.user && guard.user.email) || "").trim();
   if (!EMAIL_RE.test(to)) return fail(422, "Некорректный email получателя.");
-  if (!MAIL_ENABLED) return fail(503, "Почта не настроена: не заданы SMTP-данные или ключи сервисов.");
+  if (!MAIL_ENABLED) return fail(503, "Почта не настроена: задайте SMTP_HOST, SMTP_USER и SMTP_PASS.");
   const ok = await sendMail(
     to,
     "Проверка почты — AI Контент",
@@ -3002,12 +2873,12 @@ route("POST", /^\/api\/admin\/mail\/test$/, async (ctx) => {
     "Это тестовое письмо с сайта ai-kontet.ru. Если вы его видите — отправка писем работает.",
   );
   if (!ok) {
-    return fail(502, "Почта не приняла письмо. Проверьте хост, логин и пароль приложения.");
+    return fail(502, "Почта не приняла письмо. Причина: " + (lastMailError || "неизвестна") + ".");
   }
   return json({
     status: "ok",
     to,
-    provider: SMTP_ENABLED ? "smtp" : "api",
+    provider: "smtp",
     message: "Письмо отправлено. Проверьте ящик и папку «Спам».",
   });
 });
