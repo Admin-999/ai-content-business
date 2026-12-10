@@ -2131,10 +2131,12 @@ function buildMime(fromName: string, fromEmail: string, to: string, subject: str
 async function sendViaSmtp(to: string, subject: string, html: string, text: string): Promise<boolean> {
   let session: SmtpSession | null = null;
   try {
-    // Режим выбирается по портту: 587 → STARTTLS, 465 → implicit TLS.
-    session = SMTP_PORT === 587
-      ? await SmtpSession.connectStarttls(SMTP_HOST, SMTP_PORT)
-      : await SmtpSession.connectTls(SMTP_HOST, SMTP_PORT);
+    // Режим выбирается по порту: 587 → STARTTLS, 465 → implicit TLS.
+    if (SMTP_PORT === 587) {
+      session = await SmtpSession.connectStarttls(SMTP_HOST, SMTP_PORT);
+    } else {
+      session = await SmtpSession.connectTls(SMTP_HOST, SMTP_PORT);
+    }
     await session.ehlo("ai-kontet.ru");
     await session.authLogin(SMTP_USER, SMTP_PASS);
     await session.cmd(`MAIL FROM:<${SMTP_USER}>`, 2);
@@ -2142,7 +2144,8 @@ async function sendViaSmtp(to: string, subject: string, html: string, text: stri
     await session.data(buildMime(SMTP_FROM_NAME, SMTP_USER, to, subject, html, text));
     await session.cmd("QUIT", 2);
     return true;
-  } catch (_e) {
+  } catch (e) {
+    lastMailError = String((e as Error)?.message || e);
     return false;
   } finally {
     if (session) session.close();
@@ -2154,12 +2157,8 @@ async function sendMail(to: string, subject: string, html: string, text: string)
     lastMailError = "SMTP не настроен: задайте SMTP_HOST, SMTP_USER и SMTP_PASS";
     return false;
   }
-  try {
-    return await sendViaSmtp(to, subject, html, text);
-  } catch (e) {
-    lastMailError = String((e as Error)?.message || e);
-    return false;
-  }
+  lastMailError = "";
+  return await sendViaSmtp(to, subject, html, text);
 }
 
 // Временный пароль: без похожих символов (0/O, 1/l/I), чтобы его было легко
