@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+
+# Кабинет и служебные страницы — не индексировать
+Disallow: /dashboard.html
+Disallow: /admin.html
+Disallow: /vk-oauth.html
+
+Sitemap: https://ai-kontet.ru/sitemap.xml
