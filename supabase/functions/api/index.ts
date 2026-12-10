@@ -2413,6 +2413,31 @@ route("POST", /^\/api\/pay\/tbank\/notification$/, async (ctx) => {
   return new Response("OK", { status: 200 });
 });
 
+// Страховка серверного уровня: массовый опрос «зависших» платежей по cron.
+// Нужна, когда браузер закрыли сразу после оплаты и webhook в кабинете
+// Т-Кассы не настроен. Активирует подписку без участия пользователя.
+route("POST", /^\/api\/cron\/payments-sync$/, async (ctx) => {
+  const secret = ctx.req.headers.get("x-cron-secret") || "";
+  if (!CRON_SECRET || secret !== CRON_SECRET) {
+    return fail(403, "Недействительный секрет cron-задачи.");
+  }
+  if (!TBANK_ENABLED) return json({ status: "skipped", reason: "tbank disabled" });
+  const rows = await sql<{ payment_ref: string }[]>`
+    SELECT DISTINCT payment_ref FROM subscriptions
+    WHERE status = 'pending' AND payment_ref IS NOT NULL
+      AND started_at > now() - interval '3 days'
+    LIMIT 50`;
+  let activated = 0, checked = 0;
+  for (const r of rows) {
+    checked++;
+    try {
+      const st = await tbankCall("CheckOrder", { TerminalKey: TBANK_TERMINAL_KEY, OrderId: r.payment_ref });
+      if (tbankPaid(st) && await activateByOrderId(r.payment_ref)) activated++;
+    } catch (_e) { /* один платёж не должен ломать весь проход */ }
+  }
+  return json({ status: "ok", checked, activated });
+});
+
 // --- Админка: управление пользователями и подписками ------------------------
 // Доступ есть только у аккаунта из ADMIN_EMAIL (по умолчанию — владелец сайта).
 // Секрет ADMIN_EMAIL необязателен: без него работает адрес по умолчанию.

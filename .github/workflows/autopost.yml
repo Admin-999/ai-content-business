@@ -32,3 +32,12 @@ jobs:
           echo "HTTP $code"
           cat /tmp/resp.json; echo
           test "$code" = "200"
+
+      - name: Активировать оплаченные подписки (страховка)
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          API_BASE: https://yapnxwamxmyobnffdhvu.supabase.co/functions/v1/api
+        run: |
+          echo "--- payments sync ---"
+          curl -s --max-time 120 -X POST "$API_BASE/api/cron/payments-sync" \
+            -H "X-Cron-Secret: $CRON_SECRET"; echo
