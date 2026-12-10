@@ -82,27 +82,40 @@
     }
   }
 
+  // Пауза между попытками опроса статуса платежа.
+  function sleep(ms) { return new Promise(function (res) { setTimeout(res, ms); }); }
+
   async function checkReturn() {
     var pay = params.get("pay");
     var order = params.get("order");
     if (!pay || !order || !token() || !API) return;
-    try {
-      var r = await fetch(API + "/api/pay/tbank/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token() },
-        body: JSON.stringify({ order_id: order }),
-      });
-      var d = await r.json();
-      if (d && d.status === "active") {
-        showBanner("success", "Оплата прошла! Тариф " +
-          (d.plan === "pro_plus" ? "PRO+" : "PRO") + " активирован. Перенаправляем в кабинет…");
-        setTimeout(function () { location.href = "dashboard.html"; }, 2500);
-      } else if (pay === "fail") {
-        showBanner("warn", "Оплата не завершена. Попробуйте ещё раз.");
-      } else {
-        showBanner("warn", "Платёж обрабатывается. Если тариф не появился в течение 15 минут — напишите нам.");
-      }
-    } catch (e) {}
+    if (pay === "fail") {
+      showBanner("warn", "Оплата не завершена. Попробуйте ещё раз.");
+      return;
+    }
+    // Возврат с успешной оплаты. Банк может подтвердить платёж на пару секунд
+    // позже редиректа, поэтому опрашиваем статус, пока он не станет "active".
+    // Так подписка включается сразу после оплаты, без захода в кабинет.
+    showBanner("warn", "Проверяем оплату… Это займёт несколько секунд.");
+    var deadline = Date.now() + 120000; // максимум ~2 минуты
+    while (Date.now() < deadline) {
+      try {
+        var r = await fetch(API + "/api/pay/tbank/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token() },
+          body: JSON.stringify({ order_id: order }),
+        });
+        var d = await r.json().catch(function () { return {}; });
+        if (d && d.status === "active") {
+          showBanner("success", "Оплата прошла! Тариф " +
+            (d.plan === "pro_plus" ? "PRO+" : "PRO") + " активирован. Перенаправляем в кабинет…");
+          setTimeout(function () { location.href = "dashboard.html"; }, 2000);
+          return;
+        }
+      } catch (e) {}
+      await sleep(5000);
+    }
+    showBanner("warn", "Платёж ещё обрабатывается. Если тариф не появился в течение 15 минут — напишите нам.");
   }
 
   function selectPlanCard() {
