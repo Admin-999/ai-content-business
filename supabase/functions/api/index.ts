@@ -1992,11 +1992,12 @@ const RESEND_API_KEY = (Deno.env.get("RESEND_API_KEY") || "").trim();
 const MAILJET_API_KEY = (Deno.env.get("MAILJET_API_KEY") || "").trim();
 const MAILJET_SECRET_KEY = (Deno.env.get("MAILJET_SECRET_KEY") || "").trim();
 const SMTP2GO_API_KEY = (Deno.env.get("SMTP2GO_API_KEY") || "").trim();
+const DASHAMAIL_API_KEY = (Deno.env.get("DASHAMAIL_API_KEY") || "").trim();
 const MAIL_FROM = (Deno.env.get("MAIL_FROM") || "").trim();
 
 const MAIL_ENABLED = !!(
   UNISENDER_API_KEY || BREVO_API_KEY || RESEND_API_KEY ||
-  (MAILJET_API_KEY && MAILJET_SECRET_KEY) || SMTP2GO_API_KEY
+  (MAILJET_API_KEY && MAILJET_SECRET_KEY) || SMTP2GO_API_KEY || DASHAMAIL_API_KEY
 );
 
 // «AI Контент <no-reply@ai-kontet.ru>» → { name, email }
@@ -2096,10 +2097,32 @@ async function sendViaSmtp2go(to: string, subject: string, html: string, text: s
   return !!(d && d.data && Number(d.data.succeeded) > 0);
 }
 
+async function sendViaDashamail(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  const from = parseFrom();
+  const r = await fetch("https://api.dashamail.com/v2/transactional/messages", {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${DASHAMAIL_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      to,
+      from_email: from.email,
+      from_name: from.name,
+      subject,
+      message: html,
+      plain_text: text,
+      campaign_id: "password-reset",
+      headers: { "X-Dashamail-Unsub-Ignore": "1" },
+    }),
+  });
+  if (!r.ok) return false;
+  const d = await r.json().catch(() => ({}));
+  return !!(d && d.response && d.response.msg && Number(d.response.msg.err_code) === 0);
+}
+
 async function sendMail(to: string, subject: string, html: string, text: string): Promise<boolean> {
   try {
     if (UNISENDER_API_KEY) return await sendViaUnisender(to, subject, html, text);
     if (BREVO_API_KEY) return await sendViaBrevo(to, subject, html, text);
+    if (DASHAMAIL_API_KEY) return await sendViaDashamail(to, subject, html, text);
     if (MAILJET_API_KEY && MAILJET_SECRET_KEY) return await sendViaMailjet(to, subject, html, text);
     if (SMTP2GO_API_KEY) return await sendViaSmtp2go(to, subject, html, text);
     if (RESEND_API_KEY) return await sendViaResend(to, subject, html, text);
