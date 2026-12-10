@@ -1989,9 +1989,15 @@ const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const UNISENDER_API_KEY = (Deno.env.get("UNISENDER_API_KEY") || "").trim();
 const BREVO_API_KEY = (Deno.env.get("BREVO_API_KEY") || "").trim();
 const RESEND_API_KEY = (Deno.env.get("RESEND_API_KEY") || "").trim();
+const MAILJET_API_KEY = (Deno.env.get("MAILJET_API_KEY") || "").trim();
+const MAILJET_SECRET_KEY = (Deno.env.get("MAILJET_SECRET_KEY") || "").trim();
+const SMTP2GO_API_KEY = (Deno.env.get("SMTP2GO_API_KEY") || "").trim();
 const MAIL_FROM = (Deno.env.get("MAIL_FROM") || "").trim();
 
-const MAIL_ENABLED = !!(UNISENDER_API_KEY || BREVO_API_KEY || RESEND_API_KEY);
+const MAIL_ENABLED = !!(
+  UNISENDER_API_KEY || BREVO_API_KEY || RESEND_API_KEY ||
+  (MAILJET_API_KEY && MAILJET_SECRET_KEY) || SMTP2GO_API_KEY
+);
 
 // «AI Контент <no-reply@ai-kontet.ru>» → { name, email }
 function parseFrom(): { name: string; email: string } {
@@ -2049,10 +2055,53 @@ async function sendViaResend(to: string, subject: string, html: string, text: st
   return r.ok;
 }
 
+async function sendViaMailjet(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  const from = parseFrom();
+  const auth = btoa(`${MAILJET_API_KEY}:${MAILJET_SECRET_KEY}`);
+  const r = await fetch("https://api.mailjet.com/v3.1/send", {
+    method: "POST",
+    headers: { "Authorization": `Basic ${auth}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      Messages: [{
+        From: { Email: from.email, Name: from.name },
+        To: [{ Email: to }],
+        Subject: subject,
+        TextPart: text,
+        HTMLPart: html,
+      }],
+    }),
+  });
+  if (!r.ok) return false;
+  const d = await r.json().catch(() => ({}));
+  const st = d && d.Messages && d.Messages[0] && d.Messages[0].Status;
+  return st === "success";
+}
+
+async function sendViaSmtp2go(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  const from = parseFrom();
+  const r = await fetch("https://api.smtp2go.com/v3/email/send", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      api_key: SMTP2GO_API_KEY,
+      to: [to],
+      sender: `${from.name} <${from.email}>`,
+      subject,
+      text_body: text,
+      html_body: html,
+    }),
+  });
+  if (!r.ok) return false;
+  const d = await r.json().catch(() => ({}));
+  return !!(d && d.data && Number(d.data.succeeded) > 0);
+}
+
 async function sendMail(to: string, subject: string, html: string, text: string): Promise<boolean> {
   try {
     if (UNISENDER_API_KEY) return await sendViaUnisender(to, subject, html, text);
     if (BREVO_API_KEY) return await sendViaBrevo(to, subject, html, text);
+    if (MAILJET_API_KEY && MAILJET_SECRET_KEY) return await sendViaMailjet(to, subject, html, text);
+    if (SMTP2GO_API_KEY) return await sendViaSmtp2go(to, subject, html, text);
     if (RESEND_API_KEY) return await sendViaResend(to, subject, html, text);
     return false;
   } catch (_e) {
