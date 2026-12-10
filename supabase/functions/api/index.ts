@@ -2701,6 +2701,25 @@ route("POST", /^\/api\/admin\/users\/([^/]+)\/grant$/, async (ctx, m) => {
   });
 });
 
+// Сбросить пароль пользователя (для случая «забыл пароль», без почты).
+// Новый пароль возвращается администратору и показывается только ему.
+route("POST", /^\/api\/admin\/users\/([^/]+)\/reset-password$/, async (ctx, m) => {
+  const guard = await requireAdmin(ctx.req);
+  if (guard.error) return guard.error;
+  const uid = m[1];
+  const rows = await sql<{ email: string }[]>`SELECT email FROM users WHERE id = ${uid} LIMIT 1`;
+  if (!rows.length) return fail(404, "Пользователь не найден.");
+  const temp = randomPassword(12);
+  const hash = bcrypt.hashSync(temp, bcrypt.genSaltSync(10));
+  await sql`UPDATE users SET password_hash = ${hash}, pwd_reset_at = ${now()} WHERE id = ${uid}`;
+  return json({
+    id: uid,
+    email: rows[0].email,
+    password: temp,
+    message: "Новый пароль создан. Передайте его пользователю — он вступил в силу сразу.",
+  });
+});
+
 // Отозвать подписку (сброс на FREE).
 route("POST", /^\/api\/admin\/users\/([^/]+)\/revoke$/, async (ctx, m) => {
   const guard = await requireAdmin(ctx.req);

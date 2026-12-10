@@ -148,7 +148,8 @@ function renderUsers(items, append) {
       '<td class="py-3 pr-3 text-slate-400">' + esc(fmtDate(u.created_at)) + "</td>" +
       '<td class="py-3 pl-3 text-right whitespace-nowrap">' +
         '<button data-act="grant" data-id="' + esc(u.id) + '" data-email="' + esc(u.email) + '" class="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500">Выдать</button> ' +
-        '<button data-act="free" data-id="' + esc(u.id) + '" data-email="' + esc(u.email) + '" class="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10">Снять</button>' +
+        '<button data-act="free" data-id="' + esc(u.id) + '" data-email="' + esc(u.email) + '" class="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10">Снять</button> ' +
+        '<button data-act="pwd" data-id="' + esc(u.id) + '" data-email="' + esc(u.email) + '" class="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/10">Пароль</button>' +
       "</td>" +
     "</tr>";
   }).join("");
@@ -170,6 +171,48 @@ async function boot() {
     toast(err.message, "error");
     showLogin();
   }
+}
+
+// --- Модалка нового пароля ---------------------------------------------------
+// Показываем администратору сгенерированный пароль: скопировать и передать
+// пользователю. Никакой почты не требуется.
+function showNewPassword(email, password) {
+  const old = document.getElementById("pwdModal");
+  if (old) old.remove();
+  const wrap = document.createElement("div");
+  wrap.id = "pwdModal";
+  wrap.className = "fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4";
+  wrap.innerHTML =
+    '<div class="w-full max-w-md rounded-2xl border border-white/10 bg-slate-900 p-6 shadow-2xl">' +
+      '<h3 class="text-lg font-semibold text-white">Новый пароль</h3>' +
+      '<p class="mt-1 text-sm text-slate-400">Для аккаунта <span class="text-slate-200">' + esc(email) + "</span>. Старый пароль уже не действует.</p>" +
+      '<div class="mt-4 flex items-center gap-2">' +
+        '<code id="pwdValue" class="flex-1 select-all rounded-xl border border-white/10 bg-slate-950 px-4 py-3 text-center text-lg font-mono tracking-wider text-emerald-300">' + esc(password) + "</code>" +
+      "</div>" +
+      '<p class="mt-3 text-xs text-slate-500">Скопируйте и отправьте пользователю. Пароль больше нигде не сохраняется — после закрытия окна его не восстановить.</p>' +
+      '<div class="mt-5 flex gap-2">' +
+        '<button id="pwdCopy" class="flex-1 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500">Скопировать</button>' +
+        '<button id="pwdClose" class="rounded-xl border border-white/15 px-4 py-2.5 text-sm text-slate-300 hover:bg-white/10">Закрыть</button>' +
+      "</div>" +
+    "</div>";
+  document.body.appendChild(wrap);
+  const close = () => wrap.remove();
+  wrap.addEventListener("click", (e) => { if (e.target === wrap) close(); });
+  document.getElementById("pwdClose").addEventListener("click", close);
+  document.getElementById("pwdCopy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(password);
+      toast("Пароль скопирован", "success");
+    } catch (_e) {
+      const el = document.getElementById("pwdValue");
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const s = window.getSelection();
+      s.removeAllRanges();
+      s.addRange(r);
+      toast("Нажмите Ctrl+C, чтобы скопировать", "info");
+    }
+  });
 }
 
 // --- Модалка выдачи ----------------------------------------------------------
@@ -298,6 +341,19 @@ $("usersBody").addEventListener("click", async (e) => {
   const id = btn.dataset.id;
   const email = btn.dataset.email;
   if (btn.dataset.act === "grant") return openGrant(id, email);
+  if (btn.dataset.act === "pwd") {
+    if (!confirm("Создать новый пароль для " + email + "?\n\nСтарый пароль перестанет работать сразу.")) return;
+    btn.disabled = true;
+    try {
+      const res = await adminApi("/api/admin/users/" + encodeURIComponent(id) + "/reset-password", { method: "POST" });
+      showNewPassword(email, res.password);
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
   if (btn.dataset.act === "free") {
     if (!confirm("Снять подписку с " + email + "?")) return;
     btn.disabled = true;
