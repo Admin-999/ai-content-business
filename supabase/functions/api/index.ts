@@ -1995,10 +1995,147 @@ const SMTP2GO_API_KEY = (Deno.env.get("SMTP2GO_API_KEY") || "").trim();
 const DASHAMAIL_API_KEY = (Deno.env.get("DASHAMAIL_API_KEY") || "").trim();
 const MAIL_FROM = (Deno.env.get("MAIL_FROM") || "").trim();
 
+// --- Свой SMTP-клиент -------------------------------------------------------
+// Отправляем письма напрямую через почтовый ящик владельца сайта.
+// Сторонние сервисы рассылок не нужны: только хост, логин и пароль приложения.
+const SMTP_HOST = (Deno.env.get("SMTP_HOST") || "").trim();
+const SMTP_PORT = parseInt(Deno.env.get("SMTP_PORT") || "465", 10);
+const SMTP_USER = (Deno.env.get("SMTP_USER") || "").trim();
+const SMTP_PASS = (Deno.env.get("SMTP_PASS") || "").trim();
+const SMTP_FROM_NAME = (Deno.env.get("SMTP_FROM_NAME") || "AI Контент").trim();
+const SMTP_ENABLED = !!(SMTP_HOST && SMTP_USER && SMTP_PASS);
+
 const MAIL_ENABLED = !!(
-  UNISENDER_API_KEY || BREVO_API_KEY || RESEND_API_KEY ||
+  SMTP_ENABLED || UNISENDER_API_KEY || BREVO_API_KEY || RESEND_API_KEY ||
   (MAILJET_API_KEY && MAILJET_SECRET_KEY) || SMTP2GO_API_KEY || DASHAMAIL_API_KEY
 );
+
+const te = new TextEncoder();
+
+// Минимальный SMTP-клиент: implicit TLS (порт 465), EHLO, AUTH LOGIN, DATA.
+class SmtpSession {
+  #conn: Deno.TlsConn;
+  #reader: ReadableStreamDefaultReader<Uint8Array>;
+  #dec = new TextDecoder();
+  #buffer = "";
+
+  constructor(conn: Deno.TlsConn) {
+    this.#conn = conn;
+    this.#reader = conn.readable.getReader();
+  }
+
+  static async connect(host: string, port: number): Promise<SmtpSession> {
+    const conn = await Deno.connectTls({ hostname: host, port });
+    return new SmtpSession(conn);
+  }
+
+  async #write(s: string): Promise<void> {
+    await this.#conn.write(te.encode(s));
+  }
+
+  async #readReply(): Promise<{ code: number; text: string }> {
+    const lines: string[] = [];
+    for (;;) {
+      let idx = -1;
+      while ((idx = this.#buffer.indexOf("\r\n")) === -1) {
+        const { value, done } = await this.#reader.read();
+        if (done) throw new Error("SMTP: соединение закрыто сервером");
+        if (value) this.#buffer += this.#dec.decode(value, { stream: true });
+      }
+      const line = this.#buffer.slice(0, idx);
+      this.#buffer = this.#buffer.slice(idx + 2);
+      lines.push(line);
+      // «250-текст» — ответ продолжается, «250 текст» — последняя строка.
+      if (line.length >= 4 && line[3] === "-") continue;
+      const code = parseInt(line.slice(0, 3), 10) || 0;
+      return { code, text: lines.join("\n") };
+    }
+  }
+
+  async cmd(line: string, expect: number): Promise<{ code: number; text: string }> {
+    await this.#write(line + "\r\n");
+    const r = await this.#readReply();
+    if (Math.floor(r.code / 100) !== expect) {
+      throw new Error(`SMTP ${r.code}: ${r.text.slice(0, 300)}`);
+    }
+    return r;
+  }
+
+  // Приветствие сервера приходит сразу после подключения.
+  async greet(): Promise<void> {
+    const r = await this.#readReply();
+    if (Math.floor(r.code / 100) !== 2) {
+      throw new Error(`SMTP ${r.code}: ${r.text.slice(0, 300)}`);
+    }
+  }
+
+  async ehlo(host: string): Promise<void> {
+    await this.cmd("EHLO " + host, 2);
+  }
+
+  async authLogin(user: string, pass: string): Promise<void> {
+    await this.cmd("AUTH LOGIN", 3);
+    await this.cmd(btoa(user), 3);
+    await this.cmd(btoa(pass), 2);
+  }
+
+  async data(raw: string): Promise<void> {
+    await this.cmd("DATA", 3);
+    // Точка в начале строки экранируется удвоением (RFC 5321).
+    const safe = raw.replace(/\r\n\./g, "\r\n..");
+    await this.#write(safe + "\r\n.\r\n");
+    const r = await this.#readReply();
+    if (Math.floor(r.code / 100) !== 2) {
+      throw new Error(`SMTP ${r.code}: ${r.text.slice(0, 300)}`);
+    }
+  }
+
+  close(): void {
+    try { this.#conn.close(); } catch (_e) { /* уже закрыто */ }
+  }
+}
+
+// Кодирует строку в base64 с переносом по 76 символов (для тела письма).
+function b64Wrap(s: string): string {
+  return btoa(unescape(encodeURIComponent(s))).replace(/(.{76})/g, "$1\r\n");
+}
+
+// Собирает MIME-письмо: текст + HTML альтернативой.
+function buildMime(fromName: string, fromEmail: string, to: string, subject: string, html: string, text: string): string {
+  const boundary = "ac-" + crypto.randomUUID().replace(/-/g, "");
+  const domain = fromEmail.split("@")[1] || "ai-kontet.ru";
+  const head = [
+    `From: =?UTF-8?B?${btoa(unescape(encodeURIComponent(fromName)))}?= <${fromEmail}>`,
+    `To: <${to}>`,
+    `Subject: =?UTF-8?B?${btoa(unescape(encodeURIComponent(subject)))}?=`,
+    `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${crypto.randomUUID()}@${domain}>`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ].join("\r\n");
+  const part = (type: string, body: string) =>
+    `--${boundary}\r\nContent-Type: ${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${b64Wrap(body)}`;
+  return [head, "", part("text/plain", text), part("text/html", html), `--${boundary}--`, ""].join("\r\n");
+}
+
+async function sendViaSmtp(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  let session: SmtpSession | null = null;
+  try {
+    session = await SmtpSession.connect(SMTP_HOST, SMTP_PORT);
+    await session.greet();
+    await session.ehlo("ai-kontet.ru");
+    await session.authLogin(SMTP_USER, SMTP_PASS);
+    await session.cmd(`MAIL FROM:<${SMTP_USER}>`, 2);
+    await session.cmd(`RCPT TO:<${to}>`, 2);
+    await session.data(buildMime(SMTP_FROM_NAME, SMTP_USER, to, subject, html, text));
+    await session.cmd("QUIT", 2);
+    return true;
+  } catch (_e) {
+    return false;
+  } finally {
+    if (session) session.close();
+  }
+}
 
 // «AI Контент <no-reply@ai-kontet.ru>» → { name, email }
 function parseFrom(): { name: string; email: string } {
@@ -2120,6 +2257,7 @@ async function sendViaDashamail(to: string, subject: string, html: string, text:
 
 async function sendMail(to: string, subject: string, html: string, text: string): Promise<boolean> {
   try {
+    if (SMTP_ENABLED) return await sendViaSmtp(to, subject, html, text);
     if (UNISENDER_API_KEY) return await sendViaUnisender(to, subject, html, text);
     if (BREVO_API_KEY) return await sendViaBrevo(to, subject, html, text);
     if (DASHAMAIL_API_KEY) return await sendViaDashamail(to, subject, html, text);
@@ -2846,6 +2984,31 @@ route("POST", /^\/api\/admin\/users\/([^/]+)\/reset-password$/, async (ctx, m) =
     email: rows[0].email,
     password: temp,
     message: "Новый пароль создан. Передайте его пользователю — он вступил в силу сразу.",
+  });
+});
+
+// Проверка почтовых настроек: отправляет тестовое письмо администратору.
+route("POST", /^\/api\/admin\/mail\/test$/, async (ctx) => {
+  const guard = await requireAdmin(ctx.req);
+  if (guard.error) return guard.error;
+  const body = await ctx.req.json().catch(() => ({}));
+  const to = String(body.to || (guard.user && guard.user.email) || "").trim();
+  if (!EMAIL_RE.test(to)) return fail(422, "Некорректный email получателя.");
+  if (!MAIL_ENABLED) return fail(503, "Почта не настроена: не заданы SMTP-данные или ключи сервисов.");
+  const ok = await sendMail(
+    to,
+    "Проверка почты — AI Контент",
+    "<p>Это тестовое письмо с сайта <b>ai-kontet.ru</b>.</p><p>Если вы его видите — отправка писем работает.</p>",
+    "Это тестовое письмо с сайта ai-kontet.ru. Если вы его видите — отправка писем работает.",
+  );
+  if (!ok) {
+    return fail(502, "Почта не приняла письмо. Проверьте хост, логин и пароль приложения.");
+  }
+  return json({
+    status: "ok",
+    to,
+    provider: SMTP_ENABLED ? "smtp" : "api",
+    message: "Письмо отправлено. Проверьте ящик и папку «Спам».",
   });
 });
 
