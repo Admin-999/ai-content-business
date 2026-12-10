@@ -1,9 +1,15 @@
 // Разовая диагностика: проверяем SMTP Яндекс с 3 вариантами пароля.
 // После проверки удалить функцию и этот workflow.
-const host = "smtp.yandex.ru";
+const host = "smtp.mail.ru";
 const port = 465;
-const user = "Volodin022014@ya.ru";
-const passwords = ["kolonoskop18!", "Kolonoskop18!", "kolonoskop18"];
+const user = "verrikkkkk@mail.ru";
+const passwords = [
+  "kolonoskop18!",
+  "Kolonoskop18!",
+  "kolonoskop18",
+  "ScGWeGNyV",
+  "q&7JU*S4^iRCASzb",
+];
 
 const te = new TextEncoder();
 class S {
