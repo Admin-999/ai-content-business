@@ -297,6 +297,20 @@
         </div>
         <p id="loginError" class="hidden text-sm text-rose-400"></p>
         <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-500 disabled:opacity-60">Войти</button>
+        <button type="button" id="forgotLink" class="w-full text-sm text-slate-400 transition hover:text-white">Не помню пароль</button>
+      </form>
+
+      <form id="forgotForm" class="mt-6 hidden space-y-4">
+        <p class="text-sm text-slate-300">
+          Укажите email, который использовали при регистрации — мы пришлём на него новый пароль.
+        </p>
+        <div>
+          <label for="forgotEmail" class="mb-1 block text-sm text-slate-300">Email</label>
+          <input id="forgotEmail" type="email" class="field" autocomplete="email" placeholder="you@company.ru">
+        </div>
+        <p id="forgotMsg" class="hidden text-sm"></p>
+        <button type="submit" class="w-full rounded-xl bg-indigo-600 px-4 py-3 font-semibold text-white hover:bg-indigo-500 disabled:opacity-60">Прислать пароль</button>
+        <button type="button" id="forgotBack" class="w-full text-sm text-slate-400 transition hover:text-white">Назад ко входу</button>
       </form>
 
       <form id="registerForm" class="mt-6 hidden space-y-4">
@@ -319,6 +333,6 @@
 
   <script src="js/config.js?v=21"></script>
   <script src="js/api.js?v=15"></script>
-  <script src="js/auth.js?v=15"></script>
+  <script src="js/auth.js?v=16"></script>
 </body>
 </html>

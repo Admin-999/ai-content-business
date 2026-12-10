@@ -19,10 +19,14 @@ function closeAuth() {
 
 function setAuthTab(mode) {
   const isLogin = mode === "login";
+  const isRegister = mode === "register";
+  const isForgot = mode === "forgot";
   tabLogin.classList.toggle("active", isLogin);
-  tabRegister.classList.toggle("active", !isLogin);
+  tabRegister.classList.toggle("active", isRegister);
   loginForm.classList.toggle("hidden", !isLogin);
-  registerForm.classList.toggle("hidden", isLogin);
+  registerForm.classList.toggle("hidden", !isRegister);
+  const forgotForm = document.getElementById("forgotForm");
+  if (forgotForm) forgotForm.classList.toggle("hidden", !isForgot);
 }
 
 function showAuthError(elId, message) {
@@ -93,6 +97,44 @@ if (authModal) {
       setBtnLoading(btn, false);
     }
   });
+
+  // Не помню пароль — присылаем новый пароль на почту
+  const forgotForm = document.getElementById("forgotForm");
+  if (forgotForm) {
+    document.getElementById("forgotLink").addEventListener("click", () => {
+      setAuthTab("forgot");
+      document.getElementById("forgotEmail").value = document.getElementById("loginEmail").value.trim();
+      document.getElementById("forgotEmail").focus();
+    });
+    document.getElementById("forgotBack").addEventListener("click", () => setAuthTab("login"));
+
+    forgotForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("forgotEmail").value.trim();
+      const msg = document.getElementById("forgotMsg");
+      msg.classList.add("hidden");
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+        msg.className = "text-sm text-rose-400";
+        msg.textContent = "Введите корректный email.";
+        msg.classList.remove("hidden");
+        return;
+      }
+      const btn = forgotForm.querySelector('button[type="submit"]');
+      setBtnLoading(btn, true, "Отправляем письмо…");
+      try {
+        const data = await api("/api/auth/forgot-password", { method: "POST", auth: false, body: { email } });
+        msg.className = "text-sm text-emerald-400";
+        msg.textContent = data.message || "Письмо отправлено. Проверьте почту.";
+        msg.classList.remove("hidden");
+      } catch (err) {
+        msg.className = "text-sm text-rose-400";
+        msg.textContent = err.message;
+        msg.classList.remove("hidden");
+      } finally {
+        setBtnLoading(btn, false);
+      }
+    });
+  }
 }
 
 // Кнопки лендинга

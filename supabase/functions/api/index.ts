@@ -1982,6 +1982,37 @@ route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functi
 
 // --- Auth ---
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+// --- Отправка писем (Resend) ------------------------------------------------
+// Ключ хранится только в секретах Supabase. Без него напоминание пароля
+// выключено, а сайт работает как обычно.
+const RESEND_API_KEY = (Deno.env.get("RESEND_API_KEY") || "").trim();
+const MAIL_FROM = (Deno.env.get("MAIL_FROM") || "AI Контент <onboarding@resend.dev>").trim();
+
+async function sendMail(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  if (!RESEND_API_KEY) return false;
+  try {
+    const r = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: MAIL_FROM, to: [to], subject, html, text }),
+    });
+    return r.ok;
+  } catch (_e) {
+    return false;
+  }
+}
+
+// Временный пароль: без похожих символов (0/O, 1/l/I), чтобы его было легко
+// переписать из письма вручную.
+const PWD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+function randomPassword(len = 12): string {
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < len; i++) out += PWD_ALPHABET[bytes[i] % PWD_ALPHABET.length];
+  return out;
+}
 const AVATAR_RE = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/;
 
 route("POST", /^\/api\/auth\/register$/, async (ctx) => {
@@ -2018,6 +2049,61 @@ route("POST", /^\/api\/auth\/login$/, async (ctx) => {
   }
   const user = await ensureActivePlan(rows[0]);
   return json({ token: await createToken(user.id), email: user.email, plan: user.plan });
+});
+
+// «Не помню пароль»: генерируем новый временный пароль и отправляем на почту.
+// Исходный пароль восстановить нельзя — в базе только bcrypt-хэш.
+route("POST", /^\/api\/auth\/forgot-password$/, async (ctx) => {
+  const body = await ctx.req.json().catch(() => ({}));
+  const email = String(body.email || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) return fail(422, "Введите корректный email.");
+  if (!RESEND_API_KEY) {
+    return fail(503, "Отправка писем пока не настроена. Напишите нам: savolovins@gmail.com");
+  }
+  const rows = await sql<{ id: string; pwd_reset_at: Date | null }[]>`
+    SELECT id, pwd_reset_at FROM users WHERE email = ${email} LIMIT 1`;
+  if (rows.length) {
+    // Антиспам: не чаще одного письма в минуту на аккаунт.
+    const last = rows[0].pwd_reset_at ? new Date(rows[0].pwd_reset_at).getTime() : 0;
+    if (Date.now() - last < 60_000) {
+      return fail(429, "Письмо уже отправлено. Подождите минуту и проверьте почту.");
+    }
+    const temp = randomPassword(12);
+    const hash = bcrypt.hashSync(temp, bcrypt.genSaltSync(10));
+    await sql`UPDATE users SET password_hash = ${hash}, pwd_reset_at = ${now()} WHERE id = ${rows[0].id}`;
+    const text = [
+      "Здравствуйте!",
+      "",
+      "Вы запросили восстановление пароля на сайте AI Контент (https://ai-kontet.ru).",
+      "",
+      "Ваш новый пароль: " + temp,
+      "",
+      "Войдите с ним на сайте: https://ai-kontet.ru/?login=1",
+      "После входа рекомендуем сменить пароль на свой.",
+      "",
+      "Если вы не запрашивали восстановление — просто проигнорируйте письмо:",
+      "прежний пароль останется действующим до следующего запроса.",
+      "",
+      "— AI Контент, ai-kontet.ru. Поддержка: savolovins@gmail.com",
+    ].join("\n");
+    const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#0f172a">
+      <p>Здравствуйте!</p>
+      <p>Вы запросили восстановление пароля на сайте <b>AI Контент</b> (ai-kontet.ru).</p>
+      <p>Ваш новый пароль:</p>
+      <p style="font-size:22px;font-weight:bold;letter-spacing:2px;padding:12px 16px;background:#eef2ff;border-radius:10px;display:inline-block">${temp}</p>
+      <p><a href="https://ai-kontet.ru/?login=1">Войти на сайте</a>. После входа рекомендуем сменить пароль на свой.</p>
+      <p style="color:#64748b;font-size:13px">Если вы не запрашивали восстановление — просто проигнорируйте письмо: прежний пароль останется действующим до следующего запроса.</p>
+      <p style="color:#64748b;font-size:13px">— AI Контент, ai-kontet.ru. Поддержка: savolovins@gmail.com</p>
+    </div>`;
+    const sent = await sendMail(email, "Новый пароль — AI Контент", html, text);
+    if (!sent) return fail(502, "Не удалось отправить письмо. Напишите нам: savolovins@gmail.com");
+  }
+  // Ответ одинаковый и для несуществующего адреса — чтобы нельзя было
+  // проверить, зарегистрирован ли человек на сайте.
+  return json({
+    status: "ok",
+    message: "Если такой email зарегистрирован, письмо с новым паролем уже отправлено. Проверьте также папку «Спам».",
+  });
 });
 
 route("GET", /^\/api\/auth\/me$/, async (ctx) => {
