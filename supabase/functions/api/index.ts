@@ -2024,8 +2024,7 @@ class SmtpSession {
     const plain = await Deno.connect({ hostname: host, port, transport: "tcp" });
     const session = new SmtpSession(plain);
     // Приветствие: 220 …
-    const greet = await session.greet();
-    void greet;
+    await session.greet();
     // STARTTLS: 220 …
     await session.cmd("STARTTLS", 2);
     // Апгрейдим существующее соединение до TLS.
@@ -2071,12 +2070,11 @@ class SmtpSession {
 // Приветствие сервера приходит сразу после подключения.
   // Для implicit TLS (порт 465) сервер шлёт 220 сразу; для STARTTLS
   // (порт 587) приветствие читается перед командой STARTTLS.
-  async greet(): Promise<{ code: number; text: string }> {
+  async greet(): Promise<void> {
     const r = await this.#readReply();
     if (Math.floor(r.code / 100) !== 2) {
       throw new Error(`SMTP ${r.code}: ${r.text.slice(0, 300)}`);
     }
-    return r;
   }
 
   async ehlo(host: string): Promise<void> {
