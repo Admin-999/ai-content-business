@@ -443,3 +443,22 @@ git -C "C:\Users\Владимир\Desktop\ai-content-business" push origin main
   - **Существующие механизмы (уже были, не дублировались):** `activateByOrderId()` — идемпотентная активация по `OrderId`; `syncPendingPayments()` — страховка при `GET /api/auth/me` и `/api/payments`; webhook `POST /api/pay/tbank/notification` — мгновенная активация по уведомлению банка (требует настройки URL в кабинете Т-Кассы).
   - **Проверка:** `node --check` — OK. Frontend deploy — success (`run 48604588544`); на `https://ai-kontet.ru/js/pay.js` новая логика присутствует, `pay.html` грузит `pay.js?v=9`. Backend deploy — success (`run 48604805782`, HTTP 201 + smoke test ok). `POST /api/cron/payments-sync` без секрета → **403**; с секретом через cron → `{"status":"ok","checked":0,"activated":0}` (pending-платежей сейчас нет).
   - **Что осталось за пользователем (опционально):** для активации *в момент* оплаты даже без возврата на сайт — указать в кабинете Т-Кассы URL уведомлений `https://yapnxwamxmyobnffdhvu.supabase.co/functions/v1/api/api/pay/tbank/notification`. Без него работает опрос на странице возврата + cron-страховка (до 2 часов).
+
+## РџРѕС‡С‚Р°: С‚РѕР»СЊРєРѕ СЃРѕР±СЃС‚РІРµРЅРЅС‹Р№ SMTP-РєР»РёРµРЅС‚ (2026-06-10)
+
+- Р РµС€РµРЅРёРµ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ: РЅРёРєР°РєРёС… СЃС‚РѕСЂРѕРЅРЅРёС… СЃРµСЂРІРёСЃРѕРІ СЂР°СЃСЃС‹Р»РѕРє Рё РёС… API-РєР»СЋС‡РµР№.
+- Р­РєСЃРїРµСЂРёРјРµРЅС‚ РїРѕРґС‚РІРµСЂРґРёР»: Supabase Edge Functions РѕС‚РєСЂС‹РІР°СЋС‚ РёСЃС…РѕРґСЏС‰РёР№ TCP
+  (smtp.yandex.ru:465, smtp.gmail.com:465, smtp.mail.ru:465 вЂ” РІСЃРµ ok).
+- Р’ supabase/functions/api/index.ts РЅР°РїРёСЃР°РЅ СЃРІРѕР№ SMTP-РєР»РёРµРЅС‚: implicit TLS (465),
+  EHLO, AUTH LOGIN, MAIL FROM, RCPT TO, DATA, QUIT, СЃР±РѕСЂРєР° MIME (UTF-8 subject,
+  multipart/alternative, СЌРєСЂР°РЅРёСЂРѕРІР°РЅРёРµ С‚РѕС‡РµРє).
+- РЈРґР°Р»РµРЅС‹ DashaMail, Unisender, Brevo, Resend, Mailjet, SMTP2GO Рё РёС… РєР»СЋС‡Рё,
+  РІСЂРµРјРµРЅРЅР°СЏ С„СѓРЅРєС†РёСЏ mailprobe Рё probe-tcp.yml.
+- РћСЃС‚Р°Р»РёСЃСЊ С‚РѕР»СЊРєРѕ СЃРµРєСЂРµС‚С‹ SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
+  SMTP_FROM_NAME. Workflow sync-mail-secrets.yml Р·Р°Р»РёРІР°РµС‚ С‚РѕР»СЊРєРѕ РёС….
+- Р”РѕР±Р°РІР»РµРЅР° РїСЂРѕРІРµСЂРєР° POST /api/admin/mail/test Рё РІС‹РІРѕРґ СЂРµР°Р»СЊРЅРѕР№ РїСЂРёС‡РёРЅС‹ РѕС€РёР±РєРё
+  РІ POST /api/auth/forgot-password (lastMailError).
+- РЈ РґРѕРјРµРЅР° ai-kontet.ru РЅРµС‚ MX-Р·Р°РїРёСЃРµР№ вЂ” СЃРІРѕРµР№ РїРѕС‡С‚С‹ РЅР° РґРѕРјРµРЅРµ РЅРµС‚, РїРѕСЌС‚РѕРјСѓ
+  РѕС‚РїСЂР°РІРєР° РІРѕР·РјРѕР¶РЅР° С‚РѕР»СЊРєРѕ С‡РµСЂРµР· Р»РёС‡РЅС‹Р№ СЏС‰РёРє (РїР°СЂРѕР»СЊ РїСЂРёР»РѕР¶РµРЅРёСЏ).
+- РЎС‚Р°С‚СѓСЃ: РєРѕРґ Р·Р°РґРµРїР»РѕРµРЅ, Р¶РґС‘С‚ SMTP-РїР°СЂРѕР»СЊ РїСЂРёР»РѕР¶РµРЅРёСЏ РѕС‚ РІР»Р°РґРµР»СЊС†Р° РїРѕС‡С‚С‹.
+
