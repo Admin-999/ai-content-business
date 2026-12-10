@@ -1983,21 +1983,78 @@ route("GET", /^\/$/, () => json({ service: "AI Content API (Supabase Edge Functi
 // --- Auth ---
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
-// --- Отправка писем (Resend) ------------------------------------------------
-// Ключ хранится только в секретах Supabase. Без него напоминание пароля
-// выключено, а сайт работает как обычно.
+// --- Отправка писем ---------------------------------------------------------
+// Поддерживаются несколько провайдеров: выбирается тот, для которого задан ключ.
+// Порядок: Unisender Go (РФ) → Brevo → Resend. Ключи хранятся только в секретах.
+const UNISENDER_API_KEY = (Deno.env.get("UNISENDER_API_KEY") || "").trim();
+const BREVO_API_KEY = (Deno.env.get("BREVO_API_KEY") || "").trim();
 const RESEND_API_KEY = (Deno.env.get("RESEND_API_KEY") || "").trim();
-const MAIL_FROM = (Deno.env.get("MAIL_FROM") || "AI Контент <onboarding@resend.dev>").trim();
+const MAIL_FROM = (Deno.env.get("MAIL_FROM") || "").trim();
+
+const MAIL_ENABLED = !!(UNISENDER_API_KEY || BREVO_API_KEY || RESEND_API_KEY);
+
+// «AI Контент <no-reply@ai-kontet.ru>» → { name, email }
+function parseFrom(): { name: string; email: string } {
+  const raw = MAIL_FROM || "AI Контент <no-reply@ai-kontet.ru>";
+  const m = raw.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+  if (m) return { name: (m[1] || "AI Контент").trim(), email: m[2].trim() };
+  return { name: "AI Контент", email: raw.trim() };
+}
+
+async function sendViaUnisender(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  const from = parseFrom();
+  const r = await fetch("https://go1.unisender.ru/ru/transactional/api/v1/email/send.json", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-API-KEY": UNISENDER_API_KEY },
+    body: JSON.stringify({
+      message: {
+        recipients: [{ email: to }],
+        body: { html, plaintext: text },
+        subject,
+        from_email: from.email,
+        from_name: from.name,
+        track_links: 0,
+        track_read: 0,
+      },
+    }),
+  });
+  if (!r.ok) return false;
+  const d = await r.json().catch(() => ({}));
+  return d && !d.failed && !d.error;
+}
+
+async function sendViaBrevo(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  const from = parseFrom();
+  const r = await fetch("https://api.brevo.com/v3/smtp/email", {
+    method: "POST",
+    headers: { "api-key": BREVO_API_KEY, "Content-Type": "application/json", "accept": "application/json" },
+    body: JSON.stringify({
+      sender: { email: from.email, name: from.name },
+      to: [{ email: to }],
+      subject,
+      htmlContent: html,
+      textContent: text,
+    }),
+  });
+  return r.ok;
+}
+
+async function sendViaResend(to: string, subject: string, html: string, text: string): Promise<boolean> {
+  const from = parseFrom();
+  const r = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from: `${from.name} <${from.email}>`, to: [to], subject, html, text }),
+  });
+  return r.ok;
+}
 
 async function sendMail(to: string, subject: string, html: string, text: string): Promise<boolean> {
-  if (!RESEND_API_KEY) return false;
   try {
-    const r = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ from: MAIL_FROM, to: [to], subject, html, text }),
-    });
-    return r.ok;
+    if (UNISENDER_API_KEY) return await sendViaUnisender(to, subject, html, text);
+    if (BREVO_API_KEY) return await sendViaBrevo(to, subject, html, text);
+    if (RESEND_API_KEY) return await sendViaResend(to, subject, html, text);
+    return false;
   } catch (_e) {
     return false;
   }
@@ -2057,7 +2114,7 @@ route("POST", /^\/api\/auth\/forgot-password$/, async (ctx) => {
   const body = await ctx.req.json().catch(() => ({}));
   const email = String(body.email || "").trim().toLowerCase();
   if (!EMAIL_RE.test(email)) return fail(422, "Введите корректный email.");
-  if (!RESEND_API_KEY) {
+  if (!MAIL_ENABLED) {
     return fail(503, "Отправка писем пока не настроена. Напишите нам: savolovins@gmail.com");
   }
   const rows = await sql<{ id: string; pwd_reset_at: Date | null }[]>`
