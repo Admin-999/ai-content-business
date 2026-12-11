@@ -2142,7 +2142,8 @@ async function sendViaSmtp(to: string, subject: string, html: string, text: stri
     await session.cmd(`MAIL FROM:<${SMTP_USER}>`, 2);
     await session.cmd(`RCPT TO:<${to}>`, 2);
     await session.data(buildMime(SMTP_FROM_NAME, SMTP_USER, to, subject, html, text));
-    await session.cmd("QUIT", 2);
+    // QUIT: 221 BYE (стандарт) или 250 (Mail.ru не поддерживает QUIT). Не бросаем ошибку.
+    try { await session.cmd("QUIT", 2); } catch (_e) { /* QUIT может отказать — письмо уже доставлено */ }
     return true;
   } catch (e) {
     lastMailError = String((e as Error)?.message || e);
