@@ -2084,9 +2084,8 @@ class SmtpSession {
   }
 
   async authLogin(user: string, pass: string): Promise<void> {
-    await this.cmd("AUTH LOGIN", 3);
-    await this.cmd(btoa(user), 3);
-    await this.cmd(btoa(pass), 2);
+    // AUTH PLAIN: один бейс64-токен "\0<user>\0<pass>"
+    await this.cmd("AUTH PLAIN " + btoa("\0" + user + "\0" + pass), 2);
   }
 
   async data(raw: string): Promise<void> {
