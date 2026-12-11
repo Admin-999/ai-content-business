@@ -2,13 +2,9 @@
 // После проверки удалить функцию и этот workflow.
 const host = "smtp.mail.ru";
 const port = 465;
-const user = "verrikkkkk@mail.ru";
+const user = "aikontent@mail.ru";
 const passwords = [
-  "kolonoskop18!",
-  "Kolonoskop18!",
-  "kolonoskop18",
-  "ScGWeGNyV",
-  "q&7JU*S4^iRCASzb",
+  "gWrDjGjVemvT8f6SDIEv",
 ];
 
 const te = new TextEncoder();
