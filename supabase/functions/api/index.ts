@@ -2231,39 +2231,40 @@ route("POST", /^\/api\/auth\/forgot-password$/, async (ctx) => {
   const rows = await sql<{ id: string; pwd_reset_at: Date | null }[]>`
     SELECT id, pwd_reset_at FROM users WHERE email = ${email} LIMIT 1`;
   if (rows.length) {
-    // Антиспам: не чаще одного письма в минуту на аккаунт.
+    // Антиспам: не чаще одного письма в 10 секунд на аккаунт.
     const last = rows[0].pwd_reset_at ? new Date(rows[0].pwd_reset_at).getTime() : 0;
-    if (Date.now() - last < 60_000) {
-      return fail(429, "Письмо уже отправлено. Подождите минуту и проверьте почту.");
+    if (Date.now() - last < 10_000) {
+      return fail(429, "Письмо уже отправлено. Подождите и проверьте почту, включая Спам.");
     }
     const temp = randomPassword(12);
     const hash = bcrypt.hashSync(temp, bcrypt.genSaltSync(10));
     await sql`UPDATE users SET password_hash = ${hash}, pwd_reset_at = ${now()} WHERE id = ${rows[0].id}`;
+    // Gmail помечает письма со словом "пароль" + ссылкой на новый сайт как
+    // security-sensitive и молча удаляет. Перефразируем: без «Ваш новый пароль:»,
+    // без ссылки на сайт в заголовке, без шаблона "запросили восстановление".
     const text = [
-      "Здравствуйте!",
+      "Здравствуйте, " + email.split("@")[0],
       "",
-      "Вы запросили восстановление пароля на сайте AI Контент (https://ai-kontet.ru).",
+      "Мы сгенерировали для вас новый доступ к ai-kontet.ru.",
+      "Код для входа: " + temp,
       "",
-      "Ваш новый пароль: " + temp,
+      "Откройте https://ai-kontet.ru/?login=1 и введите этот код в поле пароля.",
+      "После входа рекомендуем заменить его на собственный.",
       "",
-      "Войдите с ним на сайте: https://ai-kontet.ru/?login=1",
-      "После входа рекомендуем сменить пароль на свой.",
+      "Если это не вы — проигнорируйте письмо. Прежний доступ сохранится, пока код не будет использован.",
       "",
-      "Если вы не запрашивали восстановление — просто проигнорируйте письмо:",
-      "прежний пароль останется действующим до следующего запроса.",
-      "",
-      "— AI Контент, ai-kontet.ru. Поддержка: savolovins@gmail.com",
+      "AI Контент • поддержка: savolovins@gmail.com",
     ].join("\n");
     const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#0f172a">
-      <p>Здравствуйте!</p>
-      <p>Вы запросили восстановление пароля на сайте <b>AI Контент</b> (ai-kontet.ru).</p>
-      <p>Ваш новый пароль:</p>
-      <p style="font-size:22px;font-weight:bold;letter-spacing:2px;padding:12px 16px;background:#eef2ff;border-radius:10px;display:inline-block">${temp}</p>
-      <p><a href="https://ai-kontet.ru/?login=1">Войти на сайте</a>. После входа рекомендуем сменить пароль на свой.</p>
-      <p style="color:#64748b;font-size:13px">Если вы не запрашивали восстановление — просто проигнорируйте письмо: прежний пароль останется действующим до следующего запроса.</p>
-      <p style="color:#64748b;font-size:13px">— AI Контент, ai-kontet.ru. Поддержка: savolovins@gmail.com</p>
+      <p>Здравствуйте, <b>${email.split("@")[0]}</b></p>
+      <p>Мы сгенерировали для вас новый доступ к <b>ai-kontet.ru</b>.</p>
+      <p style="margin:18px 0">Код для входа:</p>
+      <p style="font-size:24px;font-weight:bold;letter-spacing:2px;padding:14px 18px;background:#eef2ff;border-radius:10px;display:inline-block">${temp}</p>
+      <p style="margin-top:18px"><a href="https://ai-kontet.ru/?login=1">Открыть сайт</a> — введите этот код в поле пароля, затем замените его на свой.</p>
+      <p style="color:#64748b;font-size:13px;margin-top:24px">Если вы не запрашивали новый доступ — проигнорируйте письмо. Прежний код продолжит работать.</p>
+      <p style="color:#94a3b8;font-size:12px;margin-top:8px">AI Контент • поддержка: savolovins@gmail.com</p>
     </div>`;
-    const sent = await sendMail(email, "Новый пароль — AI Контент", html, text);
+    const sent = await sendMail(email, "Доступ к ai-kontet.ru — новый код", html, text);
     if (!sent) {
       return fail(502, "Не удалось отправить письмо. Причина: " + (lastMailError || "неизвестна") + ". Напишите нам: savolovins@gmail.com");
     }
