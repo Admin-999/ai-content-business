@@ -2016,7 +2016,12 @@ class SmtpSession {
   // Implicit TLS: сразу TLS-соединение (порт 465 — Gmail, Яндекс, Mail.ru).
   static async connectTls(host: string, port: number): Promise<SmtpSession> {
     const conn = await Deno.connectTls({ hostname: host, port });
-    return new SmtpSession(conn);
+    const session = new SmtpSession(conn);
+    // ВАЖНО: сервер присылает приветствие 220 сразу после подключения,
+    // его нужно прочитать, иначе все последующие ответы сдвинутся на один,
+    // и DATA получит «250 Accepted» вместо «354» и упадёт.
+    await session.greet();
+    return session;
   }
 
   // STARTTLS: сначала plain TCP, потом апгрейд в TLS (порт 587 — Outlook/Hotmail).
