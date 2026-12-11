@@ -2124,6 +2124,10 @@ function buildMime(fromName: string, fromEmail: string, to: string, subject: str
     `Subject: =?UTF-8?B?${btoa(unescape(encodeURIComponent(subject)))}?=`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: <${crypto.randomUUID()}@${domain}>`,
+    // Gmail требует List-Unsubscribe для любого письма с кнопкой «Не отправлять больше».
+    // Для transacionalных писем достаточно RFC 8058 header — не обязательного, но
+    // без него Gmail может классифицировать в «Промоакции».
+    "List-Unsubscribe: <mailto:" + fromEmail + ">",
     "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${boundary}"`,
   ].join("\r\n");
